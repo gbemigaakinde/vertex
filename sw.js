@@ -165,7 +165,9 @@ self.addEventListener('fetch', event => {
     url.pathname.startsWith('/vector/') ||
     url.pathname.startsWith('/vector-3dassets/') ||
     url.pathname === '/css/vector-blackline.css' ||   // the game's own stylesheet: never cache-first, or UI fixes arrive late
-    url.pathname.startsWith('/surfer/')
+    url.pathname.startsWith('/surfer/') ||
+    url.pathname === '/fidson-test' ||                 // standalone interview practice page: never serve the Vertex app shell
+    url.pathname.startsWith('/fidson-test/')
   ) return;
 
   if (
