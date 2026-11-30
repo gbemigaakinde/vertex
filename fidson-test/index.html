@@ -174,17 +174,42 @@ function prep(q){// shuffle options, keep answer
  return{cat:q[0],q:q[1],o:o.map(function(x){return x.t}),a:o.findIndex(function(x){return x.ok}),e:q[4]||''}}
 function valid(q){return Array.isArray(q)&&q.length>=4&&typeof q[1]==='string'&&q[1].trim()&&Array.isArray(q[2])&&q[2].length>=2&&q[2].length<=6&&q[2].every(function(x){return typeof x==='string'&&x.trim()})&&Number.isInteger(q[3])&&q[3]>=0&&q[3]<q[2].length&&new Set(q[2]).size===q[2].length}
 function fromBank(n){return shuffle(BANK.slice()).slice(0,n)}
-function aiFetch(n){
- var prompt='You are setting a pre-employment aptitude test for the role "Order Processing & Sales Administration Officer" at Fidson Healthcare PLC, an indigenous Nigerian pharmaceutical manufacturer founded in 1995 by Fidelis Ayebae, MD/CEO Biola Adebayo since Aug 2025, HQ Lagos, factory Ota (NAFDAC, PCN, GMP context, distributors, ERP/SAP, Excel, credit control, invoicing, credit notes, VAT 7.5% standard rate with some medical supplies zero-rated, FEFO, LPOs, waybills, depot stock counts and reconciliation, payment reconciliation with finance, delivery route planning, naira amounts). Create '+n+' NEW multiple-choice questions: ~35% role knowledge/order-to-cash, ~25% numerical reasoning, ~25% IQ/logical (sequences, codes, syllogisms), ~15% verbal/situational. Each has exactly 4 options and one correct answer. Distractors MUST be plausible to a knowledgeable candidate: same grammatical form, similar length and detail as the correct answer, common mistakes or near-miss values (for maths use typical calculation errors). Never make the correct option noticeably longer, more detailed or more polite than the others. No \"all of the above\" options. Vary the seed: '+Math.random().toString(36).slice(2)+'. Reply with ONLY a JSON array, no markdown, each item: ["Category","Question",["A","B","C","D"],correctIndex0to3,"short explanation"].';
- var ctrl=window.AbortController?new AbortController():null, to=setTimeout(function(){ctrl&&ctrl.abort()},45000);
- return fetch(AI_URL,{method:'POST',signal:ctrl?ctrl.signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:'groq',intent:'tutor_chat',subject:'Interview Prep',studentName:($('fName').value||'Candidate').trim(),studentClass:'Job Candidate',history:[{role:'user',content:prompt}]})})
- .then(function(r){return r.json()}).then(function(d){clearTimeout(to);
-  var txt=(d&&d.choices&&d.choices[0]&&d.choices[0].message&&d.choices[0].message.content)||'';
-  var s=txt.indexOf('['),e=txt.lastIndexOf(']');if(s<0||e<=s)throw new Error('bad');
-  var arr=JSON.parse(txt.slice(s,e+1)).filter(valid);
-  var seen={};arr=arr.filter(function(q){var k=q[1].toLowerCase().trim();if(seen[k])return false;seen[k]=1;return true});
-  if(!arr.length)throw new Error('empty');return arr.slice(0,n)})
- .catch(function(e){clearTimeout(to);throw e})}
+// The worker caps each Groq reply at 1,024 tokens, so ask for small batches
+// with a model that does not spend tokens on hidden reasoning.
+var AI_BATCH=5, AI_PARALLEL=3, AI_MODELS=[{provider:'groq',model:'llama-3.3-70b-versatile'},{provider:'groq',model:'llama-3.1-8b-instant'},{provider:'openrouter'}];
+function aiPrompt(n){var prompt;
+ prompt='You are setting a pre-employment aptitude test for the role "Order Processing & Sales Administration Officer" at Fidson Healthcare PLC, an indigenous Nigerian pharmaceutical manufacturer founded in 1995 by Fidelis Ayebae, MD/CEO Biola Adebayo since Aug 2025, HQ Lagos, factory Ota (NAFDAC, PCN, GMP context, distributors, ERP/SAP, Excel, credit control, invoicing, credit notes, VAT 7.5% standard rate with some medical supplies zero-rated, FEFO, LPOs, waybills, depot stock counts and reconciliation, payment reconciliation with finance, delivery route planning, naira amounts). Create '+n+' NEW multiple-choice questions: ~35% role knowledge/order-to-cash, ~25% numerical reasoning, ~25% IQ/logical (sequences, codes, syllogisms), ~15% verbal/situational. Each has exactly 4 options and one correct answer. Distractors MUST be plausible to a knowledgeable candidate: same grammatical form, similar length and detail as the correct answer, common mistakes or near-miss values (for maths use typical calculation errors). Never make the correct option noticeably longer, more detailed or more polite than the others. No \"all of the above\" options. Vary the seed: '+Math.random().toString(36).slice(2)+'. Reply with ONLY a JSON array, no markdown, each item: ["Category","Question",["A","B","C","D"],correctIndex0to3,"short explanation"].';
+ return prompt+' Keep each question and explanation short (explanation under 20 words). Output must be complete, valid JSON.'}
+function aiParse(txt){// read every complete ["..",..] item, even if the reply was cut off
+ txt=String(txt||'').replace(/```(json)?/gi,'');var out=[],depth=0,start=-1,inStr=false,esc=false;
+ var s=txt.indexOf('[');if(s<0)return out;
+ for(var i=s+1;i<txt.length;i++){var c=txt[i];
+  if(inStr){if(esc)esc=false;else if(c==='\\')esc=true;else if(c==='"')inStr=false;continue}
+  if(c==='"'){inStr=true;continue}
+  if(c==='['){if(depth===0)start=i;depth++}
+  else if(c===']'){if(depth===0)break;depth--;if(depth===0&&start>=0){try{out.push(JSON.parse(txt.slice(start,i+1)))}catch(e){}start=-1}}}
+ return out.filter(valid)}
+function aiCall(n,mi){
+ var m=AI_MODELS[mi];if(!m)return Promise.reject(new Error('all models failed'));
+ var ctrl=window.AbortController?new AbortController():null,to=setTimeout(function(){ctrl&&ctrl.abort()},40000);
+ var body={provider:m.provider,intent:'tutor_chat',subject:'Interview Prep',studentName:($('fName').value||'Candidate').trim(),studentClass:'Job Candidate',history:[{role:'user',content:aiPrompt(n)}]};
+ if(m.model)body.model=m.model;
+ return fetch(AI_URL,{method:'POST',signal:ctrl?ctrl.signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+ .then(function(r){return r.json().catch(function(){return{}})})
+ .then(function(d){clearTimeout(to);var arr=aiParse(d&&d.choices&&d.choices[0]&&d.choices[0].message&&d.choices[0].message.content);
+  if(!arr.length)throw new Error('empty');return arr})
+ .catch(function(){clearTimeout(to);return aiCall(n,mi+1)})}
+function aiFetch(n,onProgress){
+ var jobs=[];for(var k=0;k<n;k+=AI_BATCH)jobs.push(Math.min(AI_BATCH,n-k));
+ var got=[],seen={},next=0,done=0;
+ function add(arr){arr.forEach(function(q){var key=q[1].toLowerCase().replace(/\s+/g,' ').trim();if(!seen[key]&&got.length<n){seen[key]=1;got.push(q)}})}
+ function worker(){if(next>=jobs.length)return Promise.resolve();var sz=jobs[next++];
+  return aiCall(sz,0).then(add,function(){}).then(function(){done++;onProgress&&onProgress(got.length,n);return worker()})}
+ var ws=[];for(var w=0;w<Math.min(AI_PARALLEL,jobs.length);w++)ws.push(worker());
+ return Promise.all(ws).then(function(){var miss=n-got.length;if(miss<=0||!got.length)return;// one top-up round for replies that were cut short
+  jobs=[];for(var k=0;k<miss;k+=AI_BATCH)jobs.push(Math.min(AI_BATCH,miss));next=0;
+  var ws2=[];for(var w=0;w<Math.min(AI_PARALLEL,jobs.length);w++)ws2.push(worker());return Promise.all(ws2)})
+ .then(function(){if(!got.length)throw new Error('empty');return got})}
 function show(v){['vIntro','vQuiz','vRes'].forEach(function(x){$(x).classList.toggle('hide',x!==v)});window.scrollTo(0,0)}
 function confirmBox(txt,yes,noLabel){$('ovlTxt').textContent=txt;$('ovl').classList.remove('hide');$('ovlNo').classList.toggle('hide',!noLabel);
  $('ovlYes').onclick=function(){$('ovl').classList.add('hide');yes&&yes()};$('ovlNo').onclick=function(){$('ovl').classList.add('hide')}}
@@ -201,7 +226,7 @@ $('startBtn').onclick=function(){
  if(!need)return go([]);
  if(!navigator.onLine)return go([],'You appear to be offline, so AI questions are unavailable. Using the default question bank instead.');
  b.textContent='Generating questions…';
- aiFetch(need).then(function(a){go(a,a.length<need?('AI returned '+a.length+' usable questions; the rest come from the default bank.'):null)})
+ aiFetch(need,function(g,t){b.textContent='Generating questions… '+g+'/'+t}).then(function(a){go(a,a.length<need?('AI returned '+a.length+' usable questions; the rest come from the default bank.'):null)})
   .catch(function(){go([],'Could not reach the AI generator right now. Using the default question bank instead.')})};
 function start(nm,qs){S={nm:nm,qs:qs,ans:new Array(qs.length).fill(-1),i:0,end:Date.now()+MINS*60000,done:false,strict:$('fStrict').checked};
  $('cand').textContent=nm;show('vQuiz');render();clearInterval(tick);tick=setInterval(time,500);time()}
