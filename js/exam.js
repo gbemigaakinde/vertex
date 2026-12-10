@@ -202,6 +202,171 @@
   }
 
   /* ─────────────────────────────────────────────────────── */
+  /* Reliability layer for weak connections                  */
+  /*  - server clock   : timer is right even if the phone    */
+  /*                     clock is wrong                      */
+  /*  - local backup   : answers/start time kept on device   */
+  /*  - sync           : one save at a time, retried, never  */
+  /*                     piles up, heals after reconnect     */
+  /*  - lock + chip    : "time is up" lock and a small       */
+  /*                     connection status pill              */
+  /* ─────────────────────────────────────────────────────── */
+  const _TIME_URL = function () { return window.VTX_TIME_URL || 'https://vertex-worker.gbemigaakinde.workers.dev/time'; };
+  let _clockOffsetMs = 0;
+  let _clockSyncedAt = 0;
+  function _nowMs() { return Date.now() + _clockOffsetMs; }
+
+  // Asks the server what time it is. Never throws; keeps the old value if the network is down.
+  async function _syncServerClock(maxWaitMs) {
+    if (_clockSyncedAt && Date.now() - _clockSyncedAt < 60000) return;
+    const ctl = (typeof AbortController === 'function') ? new AbortController() : null;
+    const timer = setTimeout(function () { try { if (ctl) ctl.abort(); } catch (e) {} }, maxWaitMs || 3000);
+    try {
+      const t0  = Date.now();
+      const res = await fetch(_TIME_URL(), { cache: 'no-store', signal: ctl ? ctl.signal : undefined });
+      const j   = await res.json();
+      const t1  = Date.now();
+      if (j && typeof j.now === 'number' && isFinite(j.now)) {
+        const off = j.now + (t1 - t0) / 2 - t1;
+        if (Math.abs(off) < 12 * 3600 * 1000) { _clockOffsetMs = Math.abs(off) < 1500 ? 0 : off; _clockSyncedAt = Date.now(); }
+      }
+    } catch (e) { /* offline or no /time route yet: keep using the phone clock */ }
+    clearTimeout(timer);
+  }
+
+  /* ── Copy of the exam kept on this device ── */
+  function _examSig(ex) {
+    try {
+      const q = ex.questions || {};
+      return [S().userId, ex.sessionDate || '', ex.durationMs || '',
+        (ex.subjects || []).map(function (s) { const l = q[s] || []; return s + ':' + l.length + ':' + String((l[0] || {}).q || '').slice(0, 40); }).join('|')].join('#');
+    } catch (e) { return ''; }
+  }
+  function _backupKey() { return 'vtx_exam_backup_' + S().userId; }
+  function _backupWrite() {
+    try {
+      const ex = S().exam; if (!ex || !S().userId) return;
+      localStorage.setItem(_backupKey(), JSON.stringify({
+        sig: _examSig(ex), answers: ex.answers || {}, subj: ex.currentSubject, idx: ex.currentIndex,
+        startMs: S().examStartMs || null, at: Date.now(),
+      }));
+    } catch (e) {}
+  }
+  function _backupRead(ex) {
+    try {
+      const b = JSON.parse(localStorage.getItem(_backupKey()) || 'null');
+      return (b && b.sig && b.sig === _examSig(ex)) ? b : null;
+    } catch (e) { return null; }
+  }
+  function _backupClear() { try { localStorage.removeItem(_backupKey()); } catch (e) {} }
+
+  /* ── Saving progress to the server ── */
+  let _syncInFlight = false, _syncDirty = false, _syncSince = 0, _syncRetryTimer = null, _syncFails = 0;
+  let _startPayload = null;          // start-time fields still waiting to reach the server
+  let _examFrozen   = false;         // true once time is up / submitting: no more edits
+  let _netWatching  = false;
+
+  function _syncPush() {
+    const ex = S().exam;
+    if (!ex || !S().userId || _examFrozen) return;
+    if (_syncInFlight) { _syncDirty = true; return; }
+    _syncInFlight = true; _syncDirty = false; _syncSince = Date.now();
+    clearTimeout(_syncRetryTimer);
+    const sent = _startPayload;
+    const payload = Object.assign({ answers: ex.answers, currentSubject: ex.currentSubject, currentIndex: ex.currentIndex }, sent || {});
+    let p;
+    try { p = window.fbDb.collection('ongoingExams').doc(S().userId).update(payload); }
+    catch (e) { p = Promise.reject(e); }
+    p.then(function () {
+      _syncInFlight = false; _syncFails = 0; _syncSince = 0;
+      if (sent && _startPayload === sent) _startPayload = null;
+      _updateNetChip();
+      if (_syncDirty) _syncPush();
+    }, function (err) {
+      _syncInFlight = false; _syncSince = 0;
+      if (err && err.code === 'not-found') {
+        // The server already finished this exam (time ran out). Show the student their result.
+        if (S().exam) submitExam(true);
+        return;
+      }
+      _syncFails++;
+      console.warn('[exam] progress save failed, will retry:', err);
+      _syncRetryTimer = setTimeout(_syncPush, Math.min(30000, 2000 * _syncFails));
+      _updateNetChip();
+    });
+  }
+
+  /* ── Small connection pill (only shown when something is wrong) ── */
+  function _updateNetChip() {
+    let chip = document.getElementById('vtxNetChip');
+    const offline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+    const slow    = _syncInFlight && _syncSince && (Date.now() - _syncSince > 6000);
+    const failing = _syncFails > 0;
+    const show = !!S().exam && (offline || slow || failing);
+    if (!show) { if (chip) chip.remove(); return; }
+    if (!chip) {
+      chip = document.createElement('div');
+      chip.id = 'vtxNetChip';
+      chip.setAttribute('role', 'status');
+      chip.style.cssText = 'position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:9998;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:600;background:#92400e;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:none;';
+      document.body.appendChild(chip);
+    }
+    chip.textContent = offline ? 'Offline — your answers are kept on this device'
+                               : 'Weak connection — still saving your answers…';
+  }
+
+  /* ── "Time is up" lock ── */
+  function _showLock(msg) {
+    let el = document.getElementById('vtxExamLock');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'vtxExamLock';
+      el.setAttribute('role', 'alertdialog');
+      el.style.cssText = 'position:fixed;inset:0;z-index:9997;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:1.5rem;text-align:center;color:#fff;font-weight:600;line-height:1.6;';
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+  }
+  function _hideLock() { const el = document.getElementById('vtxExamLock'); if (el) el.remove(); }
+
+  function _onNetBack() {
+    _updateNetChip();
+    _syncServerClock(2500).then(function () { if (S().exam && !_examFrozen) _updateTimerDisplay(); });
+    if (_submitRetryTimer) { clearTimeout(_submitRetryTimer); _submitRetryTimer = null; submitExam(true); return; }
+    _syncFails = 0; _syncPush();
+  }
+  function _onPageHidden() { if (document.visibilityState === 'hidden') { _backupWrite(); _syncPush(); } }
+  function _onPageShown() {
+    if (document.visibilityState !== 'visible' || !S().exam) return;
+    _syncServerClock(2500);
+    if (S().examStartMs && !_examFrozen) _updateTimerDisplay();
+    _syncPush();
+  }
+  function _startNetWatch() {
+    if (_netWatching) return;
+    _netWatching = true;
+    window.addEventListener('online',  _onNetBack);
+    window.addEventListener('offline', _updateNetChip);
+    window.addEventListener('pagehide', _backupWrite);
+    document.addEventListener('visibilitychange', _onPageHidden);
+    document.addEventListener('visibilitychange', _onPageShown);
+    _startNetWatch._t = setInterval(_updateNetChip, 2000);
+  }
+  function _stopNetWatch() {
+    if (!_netWatching) return;
+    _netWatching = false;
+    window.removeEventListener('online',  _onNetBack);
+    window.removeEventListener('offline', _updateNetChip);
+    window.removeEventListener('pagehide', _backupWrite);
+    document.removeEventListener('visibilitychange', _onPageHidden);
+    document.removeEventListener('visibilitychange', _onPageShown);
+    clearInterval(_startNetWatch._t);
+    clearTimeout(_syncRetryTimer);
+    const chip = document.getElementById('vtxNetChip'); if (chip) chip.remove();
+    _hideLock();
+  }
+
+  /* ─────────────────────────────────────────────────────── */
   /* Duration helpers                                        */
   /* ─────────────────────────────────────────────────────── */
   function _examDurationMs() {
@@ -229,7 +394,7 @@
 
   function _currentTimerStr() {
     if (!S().examStartMs) return _initialTimerStr(_examDurationMs());
-    const remaining = _examDurationMs() - (Date.now() - S().examStartMs);
+    const remaining = _examDurationMs() - (_nowMs() - S().examStartMs);
     if (remaining <= 0) return '00:00:00';
     const h   = String(Math.floor(remaining / 3_600_000)).padStart(2, '0');
     const m   = String(Math.floor((remaining % 3_600_000) / 60_000)).padStart(2, '0');
@@ -240,7 +405,7 @@
   function _currentTimerClass() {
     if (!S().examStartMs) return 'timer-green';
     const duration  = _examDurationMs();
-    const remaining = duration - (Date.now() - S().examStartMs);
+    const remaining = duration - (_nowMs() - S().examStartMs);
     if (remaining < duration * 0.08)  return 'timer-red';
     if (remaining < duration * 0.25)  return 'timer-yellow';
     return 'timer-green';
@@ -250,7 +415,7 @@
   function _timerProgress() {
     if (!S().examStartMs) return 1;
     const duration  = _examDurationMs();
-    const remaining = Math.max(0, duration - (Date.now() - S().examStartMs));
+    const remaining = Math.max(0, duration - (_nowMs() - S().examStartMs));
     return remaining / duration;
   }
 
@@ -307,17 +472,55 @@
   /* ─────────────────────────────────────────────────────── */
   /* Greeting                                                */
   /* ─────────────────────────────────────────────────────── */
+  // Reads the saved exam. Retries a few times and never hangs forever on a dead connection.
+  async function _readOngoingExam() {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const snap = await Promise.race([
+          window.fbDb.collection('ongoingExams').doc(S().userId).get(),
+          new Promise(function (_, rej) { setTimeout(function () { rej(new Error('timeout')); }, 12000); }),
+        ]);
+        return snap.exists ? snap.data() : null;
+      } catch (e) {
+        lastErr = e;
+        await new Promise(function (r) { setTimeout(r, 1500 * (attempt + 1)); });
+      }
+    }
+    throw lastErr || new Error('read failed');
+  }
+
+  // Shown when the exam could not be loaded. Retries by itself when the connection returns.
+  function _showLoadFailed() {
+    UI.mount(
+      '<div id="vtxLoadRetry" class="max-w-md mx-auto text-center" style="padding:3rem 1rem;">' +
+      '<h2 class="font-bold" style="font-size:1.125rem;margin-bottom:.5rem;">Can\'t reach the server</h2>' +
+      '<p style="font-size:.875rem;margin-bottom:1rem;">Your exam is safe. We will keep trying, or tap below to try now.</p>' +
+      '<button class="btn" onclick="Exam.loadOrStart()">Try again</button></div>'
+    );
+    const again = function () {
+      window.removeEventListener('online', again);
+      if (document.getElementById('vtxLoadRetry')) loadOrStart();
+    };
+    window.addEventListener('online', again);
+    setTimeout(function () {
+      window.removeEventListener('online', again);
+      if (document.getElementById('vtxLoadRetry')) loadOrStart();
+    }, 10000);
+  }
+
   async function loadOrStart() {
     try {
       let examData = null;
+      const _clockP = _syncServerClock(2500);
       try {
-        const snap = await window.fbDb.collection('ongoingExams').doc(S().userId).get();
-        if (snap.exists) examData = snap.data();
+        examData = await _readOngoingExam();
       } catch (err) {
         console.error('[exam] Firebase ongoingExams read failed:', err);
-        UI.toast('Could not load your exam. Please check your internet connection and try again.', 'error', 0);
+        _showLoadFailed();
         return;
       }
+      await _clockP;
 
       // ── ACTIVITY LOG: dashboard viewed ──
       if (window.ActivityLog && S().studentData) {
@@ -358,11 +561,30 @@
         const idx = Number(ex.currentIndex);
         ex.currentIndex = (Number.isInteger(idx) && idx >= 0 && idx < len) ? idx : 0;
       })();
-      const startMs = _resolveStartMs(examData.startTime);
+      if (!S().exam.answers || typeof S().exam.answers !== 'object') S().exam.answers = {};
+      let startMs = _resolveStartMs(examData.startTime);
+
+      // Anything this device saved that never reached the server (weak connection, closed tab) is put back.
+      const _bk = _backupRead(examData);
+      if (_bk) {
+        Object.keys(_bk.answers || {}).forEach(function (k) { S().exam.answers[k] = _bk.answers[k]; });
+        const _qs = S().exam.questions || {};
+        if ((S().exam.subjects || []).includes(_bk.subj) && Array.isArray(_qs[_bk.subj]) &&
+            Number.isInteger(_bk.idx) && _bk.idx >= 0 && _bk.idx < _qs[_bk.subj].length) {
+          S().exam.currentSubject = _bk.subj; S().exam.currentIndex = _bk.idx;
+        }
+        if (!startMs && _bk.startMs) {
+          // The "exam started" note never reached the server. Keep the original start so the timer does not reset.
+          startMs = _bk.startMs;
+          S().exam.startTime = new Date(startMs);
+          _startPayload = { startTime: new Date(startMs), sessionDate: S().exam.sessionDate || _dateOfMs(startMs) };
+        }
+      }
 
       if (startMs) {
         S().examStartMs = startMs;
-        const elapsed = Date.now() - startMs;
+        _examFrozen = false;
+        const elapsed = _nowMs() - startMs;
         if (elapsed >= _examDurationMs()) {
           console.warn('[exam] Resumed but time already expired. Auto-submitting.');
           renderExam();
@@ -378,6 +600,10 @@
         }
         renderExam();
         _startTimer();
+        _setupVisibilityGuard();
+        _startNetWatch();
+        _backupWrite();
+        if (_bk) _syncPush();
         // Camera proctoring: restart the camera if the student reloaded mid-exam.
         const _rcRaw = S().currentTaskConfig;
         const _rc = (window.Proctor && _rcRaw) ? Proctor.effectiveConfig(_rcRaw) : _rcRaw;
@@ -2823,7 +3049,13 @@ async function renderSubjectSelection() {
     _startExamLock = true;
 
     try {
-      await window.fbDb.collection('ongoingExams').doc(S().userId).set(examDoc);
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw Object.assign(new Error('offline'), { code: 'offline' });
+      }
+      await Promise.race([
+        window.fbDb.collection('ongoingExams').doc(S().userId).set(examDoc),
+        new Promise(function (_, rej) { setTimeout(function () { rej(Object.assign(new Error('timeout'), { code: 'timeout' })); }, 25000); }),
+      ]);
       S().exam = examDoc;
 
       // ── ACTIVITY LOG: exam started ──
@@ -2839,7 +3071,9 @@ async function renderSubjectSelection() {
       _showInstructionsModal();
     } catch (err) {
       console.error('[exam] startExam error:', err);
-      UI.toast('Failed to start exam. Please check your internet connection and try again.', 'error');
+      UI.toast((err && (err.code === 'timeout' || err.code === 'offline'))
+        ? 'Your connection is too weak to start the exam right now. Nothing was lost. Please try again when it improves.'
+        : 'Failed to start exam. Please check your internet connection and try again.', 'error', 8000);
       _startExamLock = false;
     } finally {
       if (document.getElementById('startExamBtn')) UI.setLoading(btn, false);
@@ -2998,7 +3232,9 @@ async function renderSubjectSelection() {
     const modal = document.getElementById('examModal');
     if (modal) modal.remove();
 
-    const startMs   = Date.now();
+    // Use the server's clock (bounded wait) so a wrong phone clock cannot change the exam length.
+    try { await Promise.race([_syncServerClock(2000), new Promise(function (r) { setTimeout(r, 2200); })]); } catch (e) {}
+    const startMs   = _nowMs();
     const startDate = new Date(startMs);
     S().examStartMs    = startMs;
     S().exam.startTime = startDate;
@@ -3029,14 +3265,13 @@ async function renderSubjectSelection() {
       try { SpeechEngine.stopSTT(); } catch (e) {}
     }
 
-    try {
-      await window.fbDb.collection('ongoingExams').doc(S().userId).set(
-        Object.assign({ startTime: startDate, sessionDate: S().exam.sessionDate, isTaskDay: _isTaskDayNow, taskDocId: S().exam.taskDocId || null, taskLayers: S().exam.taskLayers || [] }, S().exam.proctorSessionId ? { proctorSessionId: S().exam.proctorSessionId } : {}), { merge: true }
-      );
-    } catch (err) {
-      console.warn('[exam] Could not persist startTime to Firebase.', err);
-      UI.toast('Connection issue — please make sure you stay online during this exam.', 'warning', 6000);
-    }
+    // The start note is saved in the background: a slow or dead connection must never freeze the exam screen.
+    _examFrozen = false;
+    _startPayload = { startTime: startDate, sessionDate: S().exam.sessionDate, isTaskDay: _isTaskDayNow,
+                      taskDocId: S().exam.taskDocId || null, taskLayers: S().exam.taskLayers || [] };
+    if (S().exam.proctorSessionId) _startPayload.proctorSessionId = S().exam.proctorSessionId;
+    _backupWrite();
+    _syncPush();
 
     // ── ACTIVITY LOG: timer started ──
     if (window.ActivityLog && S().studentData && S().exam) {
@@ -3049,6 +3284,7 @@ async function renderSubjectSelection() {
 
     _startTimer();
     _setupVisibilityGuard();
+    _startNetWatch();
     _showBgCanvas(false);
     renderExam();
   }
@@ -3263,7 +3499,9 @@ async function renderSubjectSelection() {
   `);
 
   document.querySelectorAll('.option-label').forEach((lbl, idx) => {
-    lbl.addEventListener('click', function () {
+    lbl.addEventListener('click', function (ev) {
+      if (ev && ev.target && ev.target.tagName === 'INPUT') return;   // the label click already handled it
+      if (_examFrozen) return;
       const radio = lbl.querySelector('input[type="radio"]');
       if (!radio) return;
       radio.checked = true;
@@ -3284,27 +3522,18 @@ async function renderSubjectSelection() {
   /* Answer helpers                                          */
   /* ─────────────────────────────────────────────────────── */
   function _saveAnswer(subj, idx, val) {
+    if (_examFrozen || !S().exam) return;          // time is up or submitting: answers are final
     S().exam.answers[`${subj}-${idx}`] = val;
+    _backupWrite();                                // instant copy on this device
     clearTimeout(_saveAnswer._debounce);
-    _saveAnswer._debounce = setTimeout(() => {
-      // The exam may have been submitted/cleared (or the user signed out) during the debounce window.
-      if (!S().exam || !S().userId) return;
-      window.fbDb.collection('ongoingExams').doc(S().userId)
-        .update({ answers: S().exam.answers })
-        .catch((err) => console.warn('[exam] Firebase answer save error (non-fatal):', err));
-    }, 800);
+    _saveAnswer._debounce = setTimeout(_syncPush, 500);
   }
 
   // Remembers which question the student is on so a reload or reconnect returns them to it.
   function _savePosition() {
+    _backupWrite();
     clearTimeout(_savePosition._debounce);
-    _savePosition._debounce = setTimeout(() => {
-      const ex = S().exam;
-      if (!ex || !S().userId) return;   // exam submitted/cleared or signed out meanwhile
-      window.fbDb.collection('ongoingExams').doc(S().userId)
-        .update({ currentSubject: ex.currentSubject, currentIndex: ex.currentIndex })
-        .catch((err) => console.warn('[exam] Position save error (non-fatal):', err));
-    }, 600);
+    _savePosition._debounce = setTimeout(_syncPush, 600);
   }
 
   function _updateOptionsDisplay(subj, idx) {
@@ -3416,7 +3645,7 @@ async function renderSubjectSelection() {
 
   function _updateTimerDisplay() {
   var el = document.getElementById('timerDisplay');
-  if (!el) return;
+  if (!el || _examFrozen) return;
 
   var duration = _examDurationMs();
 
@@ -3426,13 +3655,13 @@ async function renderSubjectSelection() {
     return;
   }
 
-  var remaining = duration - (Date.now() - S().examStartMs);
+  var remaining = duration - (_nowMs() - S().examStartMs);
 
   if (remaining <= 0) {
     S().clearTimer();
     el.textContent = '00:00:00';
     el.className   = 'timer-red';
-    UI.toast('Time is up! Your exam is being submitted.', 'warning', 0);
+    UI.toast('Time is up! Your exam is being submitted.', 'warning', 6000);
     submitExam(true);
     return;
   }
@@ -3466,21 +3695,30 @@ async function renderSubjectSelection() {
   /* Submit                                                  */
   /* ─────────────────────────────────────────────────────── */
      let _submitLock = false;
+  let _submitConfirming = false;
+  let _submitRetryTimer = null;
+  let _submitFails = 0;
 
   async function submitExam(skipConfirm) {
-    if (_submitLock) return;
+    if (_submitLock || _submitConfirming) return;
+    if (!S().exam) return;                       // already submitted (e.g. time ran out while the confirm box was open)
 
     if (!skipConfirm) {
-      const confirmed = await UI.confirmAction('Submit your exam? This cannot be undone.');
+      _submitConfirming = true;
+      let confirmed = false;
+      try { confirmed = await UI.confirmAction('Submit your exam? This cannot be undone.'); }
+      finally { _submitConfirming = false; }
       if (!confirmed) return;
+      if (_submitLock || !S().exam) return;      // time-up submitted it while the box was open
     }
 
+    clearTimeout(_submitRetryTimer); _submitRetryTimer = null;
     _submitLock = true;
-    S().clearTimer();
+    _examFrozen = true;                          // answers are final from this moment
+    clearTimeout(_saveAnswer._debounce);
     if (window.SessionReminders) {
       SessionReminders.stop();
     }
-    _teardownVisibilityGuard();
 
     if (window.SpeechEngine && typeof SpeechEngine.stopSTT === 'function') {
       SpeechEngine.stopSTT();
@@ -3563,7 +3801,7 @@ async function renderSubjectSelection() {
       const studentRef = window.fbDb.collection('students').doc(S().userId);
       let alreadySubmitted = false;
 
-      await window.fbDb.runTransaction(async function (tx) {
+      await Promise.race([window.fbDb.runTransaction(async function (tx) {
         const examSnap = await tx.get(examRef);
         if (!examSnap.exists) { alreadySubmitted = true; return; }
         tx.set(resultRef, {
@@ -3578,7 +3816,8 @@ async function renderSubjectSelection() {
         });
         tx.delete(examRef);
         tx.update(studentRef, studentUpdate);
-      });
+      }), new Promise(function (_, rej) { setTimeout(function () { rej(Object.assign(new Error('timeout'), { code: 'timeout' })); }, 25000); })]);
+      _submitFails = 0;
 
       if (alreadySubmitted) {
         console.warn('[exam] Exam was already submitted by the server. Showing the result only.');
@@ -3623,7 +3862,14 @@ async function renderSubjectSelection() {
         if (window.Tasks && typeof Tasks.refresh === 'function') Tasks.refresh();
       }
 
-      if (window.Proctor) { try { await Proctor.stop(); } catch (e) {} }
+      // Saved. Stop the timer and guards only now, so a failed attempt never leaves the exam without them.
+      S().clearTimer();
+      _teardownVisibilityGuard();
+      _stopNetWatch();
+      _backupClear();
+      _examFrozen = false;
+      // Do not let a slow camera upload hold the result screen back for long.
+      if (window.Proctor) { try { await Promise.race([Proctor.stop(), new Promise(function (r) { setTimeout(r, 4000); })]); } catch (e) {} }
       S().exam        = null;
       S().examStartMs = null;
       _startExamLock  = false;
@@ -3637,13 +3883,28 @@ async function renderSubjectSelection() {
 
     } catch (err) {
       console.error('[exam] submitExam error:', err);
-      UI.toast('Submission failed. Please check your internet connection and try again.', 'error', 0);
+      _submitLock = false;
+      _submitFails++;
+      const _timeUp = skipConfirm || (S().examStartMs && (_nowMs() - S().examStartMs) >= _examDurationMs());
       if (document.getElementById('submitBtn')) {
         UI.setLoading(document.getElementById('submitBtn'), false);
       }
-      _submitLock = false;
+      if (_timeUp) {
+        // Time is over: keep the exam locked and keep trying until it goes through.
+        _showLock('Time is up. Your answers are saved on this device and will be submitted as soon as you are back online. Please keep this page open.');
+        const wait = Math.min(15000, 3000 * _submitFails);
+        _submitRetryTimer = setTimeout(function () { _submitRetryTimer = null; submitExam(true); }, wait);
+      } else {
+        // Time remains: give the exam back to the student, timer and guards included.
+        _examFrozen = false;
+        if (S().exam && !S().timerHandle) _startTimer();
+        if (S().exam) _setupVisibilityGuard();
+        if (window.SessionReminders && SessionReminders.start) { try { SessionReminders.start(); } catch (e) {} }
+        UI.toast('Could not submit — your connection is weak. Your answers are safe and the timer is still running. Try Submit again.', 'error', 8000);
+      }
       return;
     }
+    _hideLock();
 
     _submitLock = false;
   }
