@@ -23,6 +23,14 @@ export default {
       if (request.method !== 'OPTIONS' && _u.pathname.indexOf('/avatar/') === 0) return _handleAvatar(request, _u, env);
     }
 
+    // Server clock for the exam timer (the browser corrects for a wrong phone clock with this)
+    if (request.method === 'GET' && new URL(request.url).pathname === '/time') {
+      return new Response(JSON.stringify({ now: Date.now() }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' },
+      });
+    }
+
     // Health check
     if (request.method === 'GET') {
       return new Response('Vertex Cloudflare Worker is working!', { status: 200 });
