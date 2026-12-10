@@ -595,8 +595,19 @@
     return fallback || _FALLBACK_MSG[ctx] || _FALLBACK_MSG['login-email'];
   }
 
+  // Waits for a promise, but gives up after `ms` so a dead connection can never freeze a button forever.
+  function _withTimeout(promise, ms, code) {
+    return new Promise(function (resolve, reject) {
+      const t = setTimeout(function () { reject(Object.assign(new Error('timeout'), { code: code || 'deadline-exceeded' })); }, ms);
+      Promise.resolve(promise).then(function (v) { clearTimeout(t); resolve(v); },
+                                    function (e) { clearTimeout(t); reject(e); });
+    });
+  }
+  function _isBusy(btn) { return !!btn && btn.getAttribute('aria-busy') === 'true'; }
+
   async function login() {
     const btn     = document.getElementById('loginBtn');
+    if (_isBusy(btn)) return;                 // Enter pressed again / double tap while a sign-in is already running
     const pass    = document.getElementById('loginPass')?.value || '';
     const isAdmno = _loginMode === 'admno';
     const ctx     = isAdmno ? 'login-admno' : 'login-email';
@@ -639,7 +650,7 @@
           return;
         }
 
-        const indexSnap = await window.fbDb.collection('admissionNumbers').doc(rawId).get();
+        const indexSnap = await _withTimeout(window.fbDb.collection('admissionNumbers').doc(rawId).get(), 20000, 'deadline-exceeded');
 
         if (!indexSnap.exists) {
           _fieldError('loginAdmno', notFound);
@@ -659,7 +670,10 @@
         step = 'signin';
       }
 
-      await window.fbAuth.signInWithEmailAndPassword(email, pass);
+      // Tell the student when the network is slow, and never wait forever.
+      const _slow = setTimeout(function () { UI.toast('Slow connection. Still signing you in, please wait…', 'info', 6000); }, 10000);
+      try { await _withTimeout(window.fbAuth.signInWithEmailAndPassword(email, pass), 45000, 'auth/timeout'); }
+      finally { clearTimeout(_slow); }
       // On success the auth listener in app.js takes over and opens the right screen.
 
     } catch (err) {
@@ -672,6 +686,7 @@
 
   async function register() {
     const btn    = document.getElementById('regBtn');
+    if (_isBusy(btn)) return;
     const name   = (document.getElementById('regName')?.value   || '').trim();
     const cls    = document.getElementById('regClass')?.value   || '';
     const school = document.getElementById('regSchool')?.value  || '';
@@ -695,14 +710,23 @@
     window._registrationInProgress = true;
 
     let createdUid = null;
+    let submitted  = false;
+    // Kept on this phone so a half-finished sign-up (weak connection) can be completed at the next sign-in.
+    try { localStorage.setItem('vtx_pending_reg', JSON.stringify({ email: email.toLowerCase(), name: name, cls: cls, school: school, at: Date.now() })); } catch (e) {}
 
     try {
       // 1. Create Firebase Auth user
-      const cred = await window.fbAuth.createUserWithEmailAndPassword(email, pass);
+      const cred = await _withTimeout(window.fbAuth.createUserWithEmailAndPassword(email, pass), 45000, 'auth/timeout');
       createdUid = cred.user.uid;
 
       // 2. Write ONLY to pendingStudents — not to students collection
-      await ActivityLog.submitForApproval(createdUid, email, name, cls, school);
+      let _lastErr = null;
+      for (let a = 0; a < 2 && !submitted; a++) {
+        try { await _withTimeout(ActivityLog.submitForApproval(createdUid, email, name, cls, school), 15000, 'deadline-exceeded'); submitted = true; }
+        catch (e) { _lastErr = e; }
+      }
+      if (!submitted) throw _lastErr || new Error('submit failed');
+      try { localStorage.removeItem('vtx_pending_reg'); } catch (e) {}
 
       // 3. Registration submitted. Sign out silently, then show waiting room.
       window._registrationInProgress = false;
@@ -713,7 +737,19 @@
 
       // 5. Sign in silently to attach the real-time listener for the waiting room.
       window._registrationInProgress = true;
-      const reCred = await window.fbAuth.signInWithEmailAndPassword(email, pass);
+      let reCred = null, _reErr = null;
+      for (let a = 0; a < 3 && !reCred; a++) {
+        try { reCred = await _withTimeout(window.fbAuth.signInWithEmailAndPassword(email, pass), 25000, 'auth/timeout'); }
+        catch (e) { _reErr = e; }
+      }
+      if (!reCred) {
+        // The request WAS sent. Only the automatic sign-in failed, so keep the submission and send the student to sign in.
+        window._registrationInProgress = false;
+        UI.toast('Your registration was sent. Please sign in to see if you have been approved.', 'success', 9000);
+        UI.setLoading(btn, false);
+        Auth.renderLogin();
+        return;
+      }
       window._registrationInProgress = false;
 
       const uid = reCred.user.uid;
@@ -725,7 +761,8 @@
 
       // If we created the auth user but failed afterwards, sign them out cleanly
       if (createdUid) {
-        try { await window.fbDb.collection('pendingStudents').doc(createdUid).delete(); } catch (e) { /* non-fatal */ }
+        // Never delete a submission that was already sent. If it was not sent, the details stay on this phone
+        // and are sent automatically the next time the student signs in.
         try { await window.fbAuth.signOut(); } catch (e) {}
       } else if (window.fbAuth.currentUser) {
         window.fbAuth.signOut().catch(function () {});

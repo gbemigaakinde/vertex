@@ -40,7 +40,79 @@
     });
   }
 
+  // ── Weak-connection helpers ──────────────────────────────────
+  function _withTimeout(promise, ms) {
+    return new Promise(function (resolve, reject) {
+      var t = setTimeout(function () { reject(Object.assign(new Error('timeout'), { code: 'deadline-exceeded' })); }, ms);
+      Promise.resolve(promise).then(function (v) { clearTimeout(t); resolve(v); },
+                                    function (e) { clearTimeout(t); reject(e); });
+    });
+  }
+
+  // True when the failure is about the connection (not about the account), so the student must NOT be signed out.
+  function _isNetworkError(err) {
+    var code = (err && err.code) ? String(err.code).toLowerCase() : '';
+    var msg  = (err && err.message) ? String(err.message) : '';
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+    if (['unavailable', 'deadline-exceeded', 'cancelled', 'aborted', 'resource-exhausted',
+         'auth/network-request-failed', 'auth/timeout'].indexOf(code) !== -1) return true;
+    return !code && /network|offline|timed? ?out|failed to fetch|load failed/i.test(msg);
+  }
+
+  var _profileLoading = false;
+
+  // Opens the student's screen from a saved sign-in. Only one attempt runs at a time.
   async function _onLogin(firebaseUser) {
+    if (_profileLoading) return;
+    _profileLoading = true;
+    var slowTimer = setTimeout(function () {
+      if (window.VtxLoader) window.VtxLoader.progress(55, 'Slow connection, still loading…');
+    }, 8000);
+    try { await _onLoginInner(firebaseUser); }
+    finally { clearTimeout(slowTimer); _profileLoading = false; }
+  }
+
+  // Shown when the profile could not be loaded because of the connection. The student stays signed in.
+  function _showProfileRetry() {
+    if (window.VtxLoader) window.VtxLoader.done();
+    UI.mount(
+      '<div id="vtxProfileRetry" class="max-w-md mx-auto text-center" style="padding:3rem 1rem;">' +
+      '<h2 class="font-bold" style="font-size:1.125rem;margin-bottom:.5rem;">Weak connection</h2>' +
+      '<p style="font-size:.875rem;margin-bottom:1rem;">You are still signed in. We could not reach the school server yet. We will keep trying, or tap below to try now.</p>' +
+      '<button class="btn" onclick="App.retryLogin()">Try again</button> ' +
+      '<button class="btn bg-gray-500" onclick="App.logout()">Use a different account</button></div>'
+    );
+    var again = function () {
+      window.removeEventListener('online', again);
+      if (document.getElementById('vtxProfileRetry')) retryLogin();
+    };
+    window.addEventListener('online', again);
+    setTimeout(function () {
+      window.removeEventListener('online', again);
+      if (document.getElementById('vtxProfileRetry')) retryLogin();
+    }, 8000);
+  }
+
+  function retryLogin() {
+    var u = window.fbAuth && window.fbAuth.currentUser;
+    if (!u || _loggingOut) return;
+    if (window.VtxLoader) window.VtxLoader.progress(50, 'Loading your profile…');
+    _onLogin(u);
+  }
+
+  // A sign-up that was cut short by a weak connection: the account exists but the approval request never arrived.
+  async function _tryCompleteRegistration(user) {
+    var rec = null;
+    try { rec = JSON.parse(localStorage.getItem('vtx_pending_reg') || 'null'); } catch (e) {}
+    if (!rec || !user.email || String(rec.email).toLowerCase() !== String(user.email).toLowerCase()) return false;
+    await _withTimeout(ActivityLog.submitForApproval(user.uid, user.email, rec.name, rec.cls, rec.school), 20000);
+    try { localStorage.removeItem('vtx_pending_reg'); } catch (e) {}
+    if (window.VtxLoader) window.VtxLoader.done();
+    ActivityLog.renderWaitingRoom(user.uid, rec.name);
+    return true;
+  }
+
+  async function _onLoginInner(firebaseUser) {
     var uid = firebaseUser.uid;
     AppState.cancelAllListeners();
     AppState.userId = uid;
@@ -104,7 +176,7 @@
     try {
       // ── APPROVAL GATE CHECK ──
       // Before fetching from students collection, check if this uid is pending or declined.
-      const approvalStatus = await ActivityLog.checkApprovalStatus(uid);
+      const approvalStatus = await _withTimeout(ActivityLog.checkApprovalStatus(uid, true), 15000);
 
       if (approvalStatus === 'pending') {
         // Student is still awaiting approval — show waiting room
@@ -127,9 +199,10 @@
       }
 
       // ── Normal approved student path ──
-      const snap = await window.fbDb.collection('students').doc(uid).get();
+      const snap = await _withTimeout(window.fbDb.collection('students').doc(uid).get(), 15000);
 
       if (!snap.exists) {
+        if (await _tryCompleteRegistration(firebaseUser)) return;
         if (window.VtxLoader) window.VtxLoader.done();
         UI.toast('Profile not found. Please register again.', 'error', 0);
         if (window.DM && typeof DM.cancelListeners === 'function') {
@@ -237,6 +310,12 @@
 
     } catch (err) {
       console.error('[app] Profile load error:', err);
+      if (_isNetworkError(err)) {
+        // Weak or lost connection is not a reason to sign the student out.
+        AppState.cancelAllListeners();
+        _showProfileRetry();
+        return;
+      }
       if (window.VtxLoader) window.VtxLoader.done();
       UI.toast(
         (window.Auth && typeof Auth.describeError === 'function')
@@ -400,6 +479,6 @@
   }
 
   // ── Public API ────────────────────────────────────────────────
-  window.App = { logout: logout };
+  window.App = { logout: logout, retryLogin: retryLogin };
 
 }());

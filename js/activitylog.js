@@ -203,7 +203,7 @@
    * before trying to fetch from students collection.
    * Returns: 'pending' | 'declined' | 'none'
    */
-  async function checkApprovalStatus(uid) {
+  async function checkApprovalStatus(uid, strict) {
     if (!window.fbDb || !uid) return 'none';
 
     try {
@@ -219,6 +219,8 @@
       }
     } catch (err) {
       console.warn('[ApprovalGate] checkApprovalStatus error:', err);
+      // strict: the caller must know the check FAILED, so a weak connection is never mistaken for "not pending".
+      if (strict) throw err;
     }
 
     return 'none';
