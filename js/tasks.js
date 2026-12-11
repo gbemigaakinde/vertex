@@ -98,6 +98,16 @@
     return d;
   }
 
+  // Class key for comparisons: "JSS 2" -> "jss2".
+  function _classKey(str) {
+    return String(str == null ? '' : str).replace(/\s+/g, '').toLowerCase();
+  }
+
+  // "jss2" -> "JSS 2" (display only).
+  function _classLabel(key) {
+    return String(key || '').replace(/^([a-z]+)(\d+)$/i, function (m, a, b) { return a.toUpperCase() + ' ' + b; }).toUpperCase();
+  }
+
   function _classDocId(classStr) {
     return 'class_' + (classStr || '').replace(/\s+/g, '').toLowerCase();
   }
@@ -419,6 +429,19 @@
     const durationMs = todayOwner && typeof todayOwner.durationMs === 'number' && todayOwner.durationMs > 0
       ? todayOwner.durationMs : null;
 
+    // Class whose question bank each date uses, when the teacher set the task on
+    // another class's exams (a class opened to this student's class). Only dates
+    // that name one are listed. Whether that class is still open to the student is
+    // checked when the exam screen is drawn, because the question loader may not
+    // have finished loading yet when the task documents arrive.
+    const examClasses = {};
+    const ownClassKey = _classKey(sd.class);
+    dates.forEach(d => {
+      const k = _classKey(owner[d].examClass);
+      if (k && k !== ownClassKey) examClasses[d] = k;
+    });
+    const taskExamClass = (owner[today] && !doneDates[today] && examClasses[today]) ? examClasses[today] : null;
+
     // Session/term the task pins for today (null = follow the default period).
     let taskPeriod = null;
     if (todayOwner && todayOwner.session && todayOwner.term && !doneDates[today]) {
@@ -435,6 +458,8 @@
       screenUnsupported: (pOwner && pOwner.screenUnsupported === 'camera') ? 'camera' : 'block',
       active:       true,
       taskPeriod,
+      taskExamClass,
+      examClasses,
       dates,
       pastDates,
       dateSubjects,
@@ -465,6 +490,7 @@
       cfg.durationMs || 0,
       dates.find(d => d > today && !done[d]) || '',
       cfg.taskPeriod ? cfg.taskPeriod.session + '|' + cfg.taskPeriod.term : '',
+      cfg.taskExamClass || '',
     ]);
   }
 
@@ -706,6 +732,12 @@
           _esc(_joinList(subjects)) + '</p>'
         : '';
 
+      const dayExamClass = (currentTask.examClasses || {})[dateStr];
+      const classNote = dayExamClass
+        ? '<p style="font-size:.625rem;color:var(--text-tertiary);margin-top:2px;font-weight:600;line-height:1.4;">' +
+          _esc(_classLabel(dayExamClass)) + ' exam</p>'
+        : '';
+
       // More than one task applies that day (for example an individual task
       // plus the class task): show how far through them the student is.
       const dayLayers = ((currentTask._layerIds || {})[dateStr]) || [];
@@ -743,6 +775,7 @@
         `<p style="margin-top:4px;display:flex;justify-content:center;color:${iconColor};">${_icon(iconName, 20)}</p>` +
         `<p style="font-size:.6875rem;color:${labelColor};margin-top:2px;font-weight:600;">${labelText}</p>` +
         subjNote +
+        classNote +
         `</div>`;
     }).join('');
 
@@ -855,6 +888,7 @@
     cancelListeners,
     _localDateStr,
     _classDocId,
+    _classKey,
     _studentDocId,
     _expandTaskDoc,
     _resolveWeeklyDates,

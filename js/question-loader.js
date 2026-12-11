@@ -531,6 +531,30 @@
 
   function getFreeSelect() { return JSON.parse(JSON.stringify(_free)); }
 
+  // Subject names a class has in a given session/term, WITHOUT touching window.questions.
+  // Mirrors rebuild(): the live period = bundled subjects (minus hidden ones) + old undated
+  // documents + documents of that period; any other period = ONLY documents of that exact
+  // period. Pass classKey = '' (or null) for the subjects of every class. Used by the teacher's
+  // task form so the subject list matches the session/term and the class the task really uses.
+  function subjectsFor(classKey, period) {
+    var c = classKey ? normClass(classKey) : '';
+    var p = validPeriod(period)
+      ? { session: normSession(period.session), term: normTerm(period.term) }
+      : activePeriod;
+    var isLive = samePeriod(p, activePeriod), key = periodKey(p.session, p.term);
+    var seen = {};
+    if (isLive) Object.keys(_bundled).forEach(function (cls) {
+      if (c && cls !== c) return;
+      var hid = _hidden[cls] || {};
+      Object.keys(_bundled[cls]).forEach(function (s) { if (!hid[s]) seen[s] = 1; });
+    });
+    _parsed.forEach(function (d) {
+      if (c && d.cls !== c) return;
+      if (d.legacy ? isLive : d.key === key) seen[d.subj] = 1;
+    });
+    return Object.keys(seen).sort();
+  }
+
   // Cross-class exam access (teacher switch).
   function getCrossClass() { return JSON.parse(JSON.stringify(_open)); }
   // Classes whose exams the given class may take as well as its own.
@@ -612,7 +636,7 @@
     setTaskPeriod: setTaskPeriod, getTaskPeriod: getTaskPeriod, classHasPeriod: classHasPeriod,
     getSelectedPeriod: getSelectedPeriod, selectPeriod: selectPeriod, applyForClass: applyForClass,
     shuffle: shuffle, shuffleGrouped: shuffleGrouped, fillPassages: fillPassages, shuffleOptions: shuffleOptions, keepsOrder: keepsOrder,
-    periodsFor: periodsFor, freeSelectAllowed: freeSelectAllowed, getFreeSelect: getFreeSelect,
+    periodsFor: periodsFor, freeSelectAllowed: freeSelectAllowed, getFreeSelect: getFreeSelect, subjectsFor: subjectsFor,
     getCrossClass: getCrossClass, openClassesFor: openClassesFor,
     getHiddenSubjects: getHiddenSubjects, setHiddenSubjects: setHiddenSubjects,
     defaultPeriod: defaultPeriod, normSession: normSession, normTerm: normTerm,

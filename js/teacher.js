@@ -1015,6 +1015,14 @@ function renderTeacherDashboard() {
                 <select id="taskTargetStudent" onchange="Teacher._onTaskTargetChange()"></select>
               </div>
 
+              <div id="taskExamClassWrap" style="display:none;margin-bottom:0.875rem;">
+                <label style="display:block;font-size:var(--text-xs);font-weight:500;color:var(--text-3);margin-bottom:0.375rem;text-transform:uppercase;letter-spacing:.04em;">
+                  Questions from <span style="font-weight:400;text-transform:none;color:var(--text-4);">— a class opened to this class</span>
+                </label>
+                <select id="taskExamClass" onchange="Teacher._onTaskTargetChange()"></select>
+                <p id="taskExamClassHint" style="font-size:var(--text-xs);color:var(--text-4);margin-top:.25rem;"></p>
+              </div>
+
               <label style="display:flex;align-items:center;gap:0.625rem;margin-bottom:0.875rem;cursor:pointer;padding:0.625rem 0.75rem;border-radius:var(--r-md);border:1px solid var(--border);background:var(--bg-base);">
                 <input type="checkbox" id="tasksActive" style="width:1rem;height:1rem;accent-color:var(--accent);flex-shrink:0;cursor:pointer;" />
                 <div>
@@ -3131,6 +3139,20 @@ async function _saveStudentEdit(uid, previousAdmno) {
       hint.style.color = 'var(--warning, #b45309)';
       hint.textContent = 'Students get ' + label + ' questions on task days, even though the default is ' + live.session + ' · Term ' + live.term + '.';
     }
+
+    // The class whose questions the task uses may have nothing in this period yet.
+    try {
+      const QL  = window.QuestionLoader;
+      const src = _taskSourceClassKey();
+      const isLive = p.session === live.session && Number(p.term) === Number(live.term);
+      if (p.custom && !isLive && src && QL && QL.classHasPeriod && !QL.classHasPeriod(src, p)) {
+        hint.style.color = 'var(--danger)';
+        hint.textContent += ' ' + _xcLabel(src) + ' has no questions for ' + label + ' yet, so students would get the default period instead.';
+      }
+    } catch (e) { /* hint only */ }
+
+    // The subject lists depend on the period, so redraw them when it changes them.
+    if (_taskSubjSig !== null && _getSubjectsForCurrentScope().join('|') !== _taskSubjSig) _onTaskTargetChange();
   }
 
   function _clearTaskFormDates() {
@@ -3158,7 +3180,10 @@ async function _saveStudentEdit(uid, previousAdmno) {
     document.querySelectorAll('.task-day-cb').forEach(cb => { cb.checked = false; });
     document.querySelectorAll('.recurring-day-subj-cb').forEach(cb => { cb.checked = false; });
     _clearTaskFormDates();
+    _editingExamClass = null;
+    const xcEl = document.getElementById('taskExamClass'); if (xcEl) xcEl.value = '';
     _populateTaskPeriod('', '');
+    _onTaskTargetChange();
   }
 
   function _currentTaskDocId() {
@@ -3186,6 +3211,9 @@ async function _saveStudentEdit(uid, previousAdmno) {
   }
 
   function _onTaskTargetChange() {
+    _refreshTaskExamClass();
+    _taskSubjSig = _getSubjectsForCurrentScope().join('|');
+    _onTaskPeriodHintOnly();
     if (_taskScope !== 'once') {
       _renderRecurringSubjectPicker();
       return;
@@ -3203,32 +3231,128 @@ async function _saveStudentEdit(uid, previousAdmno) {
     data.forEach(row => _appendDateItem(row.date, row.checked));
   }
 
-  function _getSubjectsForCurrentScope() {
-    const qBank = window.questions || {};
+  // ── Task questions from another class ───────────────────
+  // A class (A) can be opened to another class (B) in the Questions tab. A task for
+  // B can then use A's questions: B's students take A's exams that day, for the
+  // subjects, session and term the task names.
+  let _taskSubjSig       = null;   // subject list the form was last drawn with
+  let _editingExamClass  = null;   // exam class of the task being edited (may no longer be open)
 
-    if (_assignScope === 'all') {
-      const all = new Set();
-      Object.values(qBank).forEach(cls => Object.keys(cls).forEach(s => all.add(s)));
-      return [...all].sort();
-    }
+  function _classKeyOf(str) { return String(str == null ? '' : str).replace(/\s+/g, '').toLowerCase(); }
 
+  function _xcLabel(key) {
+    return String(key || '').replace(/^([a-z]+)(\d+)$/i, function (m, a, b) { return a.toUpperCase() + ' ' + b; }).toUpperCase();
+  }
+
+  // Key of the class the task is FOR (the class itself, or the chosen student's class).
+  function _taskTargetClassKey() {
     if (_assignScope === 'class') {
       const sel = document.getElementById('taskTargetClass');
-      const cls = sel ? sel.value.trim() : '';
-      if (!cls) return [];
-      return Object.keys(qBank[cls.replace(/\s+/g,'').toLowerCase()] || {}).sort();
+      return _classKeyOf(sel ? sel.value : '');
     }
-
     if (_assignScope === 'student') {
       const sel = document.getElementById('taskTargetStudent');
       const uid = sel ? sel.value.trim() : '';
-      if (!uid) return [];
-      const student = _msgStudentCache.find(s => s.id === uid);
-      if (!student || !student.cls) return [];
-      return Object.keys(qBank[student.cls.replace(/\s+/g,'').toLowerCase()] || {}).sort();
+      const student = uid ? _msgStudentCache.find(s => s.id === uid) : null;
+      return _classKeyOf(student ? student.cls : '');
+    }
+    return '';
+  }
+
+  // Class whose questions were picked in the form, or '' for the target's own class.
+  function _taskExamClassFromForm() {
+    if (_assignScope === 'all') return '';
+    const el  = document.getElementById('taskExamClass');
+    const v   = el ? _classKeyOf(el.value) : '';
+    return (v && v !== _taskTargetClassKey()) ? v : '';
+  }
+
+  // The class whose question bank the task really reads.
+  function _taskSourceClassKey() {
+    return _taskExamClassFromForm() || _taskTargetClassKey();
+  }
+
+  function _refreshTaskExamClass() {
+    const wrap = document.getElementById('taskExamClassWrap');
+    const sel  = document.getElementById('taskExamClass');
+    if (!wrap || !sel) return;
+    const own  = _taskTargetClassKey();
+    const QL   = window.QuestionLoader;
+    const open = (own && _assignScope !== 'all' && QL && QL.openClassesFor) ? QL.openClassesFor(own) : [];
+    const prev = _classKeyOf(sel.value);
+
+    // A task being edited may point at a class that has since been closed. Keep it
+    // visible (and flagged) so the teacher can see and fix it instead of losing it silently.
+    const stale = (_editingExamClass && own && _editingExamClass !== own && open.indexOf(_editingExamClass) < 0)
+      ? _editingExamClass : '';
+
+    if (!open.length && !stale) {
+      sel.innerHTML = '<option value="">Own class</option>';
+      wrap.style.display = 'none';
+      return;
     }
 
-    return [];
+    let html = '<option value="">Own class (' + _esc(_xcLabel(own)) + ')</option>';
+    open.forEach(k => { html += '<option value="' + _esc(k) + '">' + _esc(_xcLabel(k)) + ' exams</option>'; });
+    if (stale) html += '<option value="' + _esc(stale) + '">' + _esc(_xcLabel(stale)) + ' exams (no longer open)</option>';
+    sel.innerHTML = html;
+    sel.value = (prev && (open.indexOf(prev) >= 0 || prev === stale)) ? prev : '';
+    wrap.style.display = '';
+
+    const hint = document.getElementById('taskExamClassHint');
+    if (hint) {
+      const cur = _classKeyOf(sel.value);
+      if (!cur || cur === own) {
+        hint.style.color = 'var(--text-4)';
+        hint.textContent = 'Students use their own class questions. Pick a class here to set this task on that class\u2019s exams instead.';
+      } else if (cur === stale) {
+        hint.style.color = 'var(--danger)';
+        hint.textContent = _xcLabel(cur) + ' exams are no longer open to ' + _xcLabel(own) + '. Open them again in the Questions tab, or switch back to the own class, before saving.';
+      } else {
+        hint.style.color = 'var(--text-4)';
+        hint.textContent = _xcLabel(own) + ' students will take ' + _xcLabel(cur) + ' questions on task days. The subjects below come from ' + _xcLabel(cur) + '.';
+      }
+    }
+  }
+
+  // Keeps the period hint (which names the class that is short of questions) current.
+  function _onTaskPeriodHintOnly() {
+    try {
+      const hint = document.getElementById('taskPeriodHint');
+      if (!hint) return;
+      const saved = _taskSubjSig;
+      _taskSubjSig = null;            // stops _onTaskPeriodChange from redrawing the lists again
+      _onTaskPeriodChange();
+      _taskSubjSig = saved;
+    } catch (e) { /* hint only */ }
+  }
+
+  function _getSubjectsForCurrentScope() {
+    const QL     = window.QuestionLoader;
+    const period = _taskPeriodFromForm();
+
+    // Subjects of a class in a session/term. A period that has no questions for the class
+    // is served the default period's questions to students, so list those subjects too.
+    function fromBank(clsKey) {
+      if (QL && QL.subjectsFor) {
+        let list = QL.subjectsFor(clsKey, period);
+        if (!list.length && period.custom) list = QL.subjectsFor(clsKey, _livePeriod());
+        return list;
+      }
+      const qBank = window.questions || {};
+      if (!clsKey) {
+        const all = new Set();
+        Object.values(qBank).forEach(cls => Object.keys(cls).forEach(s => all.add(s)));
+        return [...all].sort();
+      }
+      return Object.keys(qBank[clsKey] || {}).sort();
+    }
+
+    if (_assignScope === 'all') return fromBank('');
+
+    const target = _taskTargetClassKey();
+    if (!target) return [];
+    return fromBank(_taskExamClassFromForm() || target);
   }
 
   function addTaskDate() {
@@ -3427,8 +3551,17 @@ async function _saveStudentEdit(uid, previousAdmno) {
       }
     }
 
+    // The class whose questions the task uses (blank = the target's own class).
+    _editingExamClass = d.examClass ? _classKeyOf(d.examClass) : null;
+
     // The target is now known, so the subject lists can be built.
     _onTaskTargetChange();
+    if (_editingExamClass) {
+      const xs = document.getElementById('taskExamClass');
+      if (xs && _selectHas(xs, _editingExamClass)) xs.value = _editingExamClass;
+      // Rebuild the subject lists from that class's bank.
+      _onTaskTargetChange();
+    }
 
     const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = v; };
     const activeEl = document.getElementById('tasksActive');
@@ -3608,6 +3741,20 @@ async function _saveStudentEdit(uid, previousAdmno) {
       }
     }
 
+    // Questions from another class: only a class that is open to the target class.
+    const _xc = _taskExamClassFromForm();
+    if (_xc) {
+      const _ownKey = _taskTargetClassKey();
+      const _openNow = (window.QuestionLoader && QuestionLoader.openClassesFor) ? QuestionLoader.openClassesFor(_ownKey) : [];
+      if (_openNow.indexOf(_xc) < 0) {
+        UI.toast(_xcLabel(_xc) + ' exams are not open to ' + _xcLabel(_ownKey) + '. Open them in the Questions tab first, or pick the own class.', 'warning', 7000);
+        return;
+      }
+      payload.examClass = _xc;
+    } else {
+      payload.examClass = null;
+    }
+
     // Session/term: blank fields follow the Questions-tab default; otherwise pinned.
     const _pp = _taskPeriodFromForm();
     if (_pp.custom) {
@@ -3621,10 +3768,11 @@ async function _saveStudentEdit(uid, previousAdmno) {
     // Warn when the chosen period has no questions for the target class.
     try {
       const QL = window.QuestionLoader;
-      if (_pp.custom && QL && QL.classHasPeriod && _assignScope === 'class' && payload.className &&
-          !QL.classHasPeriod(payload.className, _pp) &&
+      const _srcKey = _taskSourceClassKey();
+      if (_pp.custom && QL && QL.classHasPeriod && _srcKey &&
+          !QL.classHasPeriod(_srcKey, _pp) &&
           !(_pp.session === _livePeriod().session && Number(_pp.term) === Number(_livePeriod().term))) {
-        const okP = await UI.confirmAction('There are no questions for ' + payload.className + ' in ' + _pp.session + ' · Term ' + _pp.term +
+        const okP = await UI.confirmAction('There are no questions for ' + _xcLabel(_srcKey) + ' in ' + _pp.session + ' · Term ' + _pp.term +
           ' yet. Until you add some, students will get the default period instead. Save anyway?');
         if (!okP) return;
       }
@@ -3895,6 +4043,10 @@ function _renderExistingTasksList(docs) {
           '">' + (d.active ? 'Active' : 'Inactive') + '</span>' +
           `<span style="font-size:var(--text-xs);font-weight:600;padding:1px 7px;border-radius:99px;background:var(--bg-subtle);color:var(--text-3);border:1px solid var(--border);">` +
           (d.session ? _esc(d.session + ' · T' + d.term) : 'Default period') + '</span>' +
+          (d.examClass
+            ? `<span style="font-size:var(--text-xs);font-weight:600;padding:1px 7px;border-radius:99px;background:var(--warning-subtle);color:var(--warning-text);border:1px solid var(--warning-border);">` +
+              _esc(_xcLabel(_classKeyOf(d.examClass))) + ' questions</span>'
+            : '') +
           '</div>' +
           `<p style="font-size:var(--text-xs);color:var(--text-4);word-break:break-all;">${_esc(datesDisplay)}</p>` +
           '</div>' +
@@ -4196,6 +4348,7 @@ function _renderExistingTasksList(docs) {
       p.proctorMode || 'off',
       p.screenMode || 'off',
       p.session ? p.session + '|' + p.term : '',
+      p.examClass ? _classKeyOf(p.examClass) : '',
     ]);
   }
 
@@ -5913,6 +6066,7 @@ async function _deleteTimetable(weekKey) {
     heading('Task details');
     kvRow('Recurrence', recurrenceText(taskDoc));
     kvRow('Session / Term', taskDoc.session ? (taskDoc.session + ' - Term ' + taskDoc.term) : 'Default (follows Questions tab)');
+    if (taskDoc.examClass) kvRow('Questions from', _xcLabel(_classKeyOf(taskDoc.examClass)) + ' exams (opened to the class)');
     kvRow('Duration',   fmtDuration(taskDoc.durationMs));
     kvRow('Visibility', isActive ? 'Visible to students' : 'Hidden from students', isActive ? C.good : C.muted);
     if (taskDoc.recurrence && taskDoc.recurrence !== 'once') {

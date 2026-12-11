@@ -1728,7 +1728,24 @@ function _closeFullClock() {
 
   // The class whose bank is used right now. Falls back to the student's own class
   // the moment the teacher switches access off.
+  // Class whose exams today's task uses, when the teacher set the task on another class's
+  // exams (a class opened to this student's class). null when the task uses the student's
+  // own class, is already completed, or the class is no longer open to this student.
+  function _taskExamClass(ownKey) {
+    try {
+      const cfg = S().currentTaskConfig;
+      if (!cfg || !cfg.active || !cfg.taskExamClass) return null;
+      if (!_isTaskRestricted() || _isTodayTaskDayCompleted()) return null;
+      const QL  = window.QuestionLoader;
+      const key = String(cfg.taskExamClass).replace(/\s+/g, '').toLowerCase();
+      if (key && key !== ownKey && QL && QL.openClassesFor && QL.openClassesFor(ownKey).indexOf(key) >= 0) return key;
+    } catch (e) {}
+    return null;
+  }
+
   function _activeExamClass(ownKey) {
+    const taskCls = _taskExamClass(ownKey);
+    if (taskCls) return taskCls;
     try {
       const QL = window.QuestionLoader;
       if (_examClassOverride && QL && QL.openClassesFor && QL.openClassesFor(ownKey).indexOf(_examClassOverride) >= 0) {
@@ -1888,6 +1905,12 @@ function _buildPeriodPickerHtml(classKey, examKey) {
     const label   = cur.session + ' · Term ' + cur.term;
     const isLive  = cur.session === live.session && cur.term === live.term;
 
+    // A task day that pins a session/term decides the period, so the student cannot change it.
+    const tp = QL.getTaskPeriod ? QL.getTaskPeriod() : null;
+    if (tp && _isTaskRestricted() && !_isTodayTaskDayCompleted() && tp.session === cur.session && Number(tp.term) === Number(cur.term)) {
+      return `<p class="vtx-period-note" style="margin:-.25rem 0 1rem;">Questions: <strong style="color:var(--text-1);">${label}</strong> (set by today\u2019s task)</p>`;
+    }
+
     if (!QL.freeSelectAllowed(classKey) || periods.length < 2) {
       return `<p class="vtx-period-note" style="margin:-.25rem 0 1rem;">Questions: <strong style="color:var(--text-1);">${label}</strong></p>`;
     }
@@ -2040,6 +2063,16 @@ async function renderSubjectSelection() {
          </div>`
       : '';
 
+    // Today's task was set on another class's exams (opened to this student's class).
+    let taskClassBannerHtml = '';
+    if (!todayTaskDone && !bankState.problem && examKey !== classKey && _taskExamClass(classKey) === examKey) {
+      _crossClassStyles();
+      taskClassBannerHtml =
+        '<div class="vtx-xc-note" role="status" style="margin:0 0 1.25rem;"><span style="flex-shrink:0;display:inline-flex;">' + _icon('Info', 18) + '</span>' +
+        '<p>Today\u2019s task uses <strong>' + _escHtml(_classLabel(examKey)) + '</strong> exams, not your own class (' + _escHtml(_classLabel(classKey)) + '). ' +
+        'Your score is saved normally under your own name and is marked as a <strong>' + _escHtml(_classLabel(examKey)) + '</strong> exam.</p></div>';
+    }
+
     const taskCfgForBanner = S().currentTaskConfig;
     const offDayNextLabel  = _nextUnlockedDateLabel();
     const offDayBannerHtml = (
@@ -2147,7 +2180,8 @@ async function renderSubjectSelection() {
     }
 
     // Cross-class picker: only on free-practice days, so task-day rules always use the student's own class.
-    if (!restrictedSubjs && !todayTaskDone) { _crossClassStyles(); subjectsHtml = _crossClassHtml(classKey, examKey, !bankState.problem && usableAvailable.length > 0) + subjectsHtml; }
+    // On a task day the task decides the class (own class, or the class it was set on), so no picker.
+    if (!restrictedSubjs && !todayTaskDone && !isTaskDay) { _crossClassStyles(); subjectsHtml = _crossClassHtml(classKey, examKey, !bankState.problem && usableAvailable.length > 0) + subjectsHtml; }
 
     const weeklyTimetableHtml = await weeklyTimetableHtmlPromise;
 
@@ -2318,6 +2352,7 @@ async function renderSubjectSelection() {
 
         ${offDayBannerHtml}
         ${(todayTaskDone || bankState.problem) ? '' : restrictionBannerHtml}
+        ${taskClassBannerHtml}
 
         <div class="vtx-dash-cols">
         <div class="vtx-dash-main">
