@@ -30,6 +30,7 @@
     filter: '',
     busy: false, bulkOpen: false, freeOpen: false,
     bulk: null,             // { groups, report }
+    pdf: { subject: '', ses: null, trm: null, answers: true, busy: false },   // "Download PDF" panel
     loadToken: 0,
   };
 
@@ -69,29 +70,14 @@
   }
   function classOptions() {
     var set = {};
-    [QL.getBundled(), window.questions || {}].forEach(function (b) {
-      Object.keys(b || {}).forEach(function (k) { set[k] = 1; });
-    });
+    (QL.getClasses ? QL.getClasses() : []).forEach(function (k) { set[k] = 1; });
+    Object.keys(window.questions || {}).forEach(function (k) { set[k] = 1; });
     S.extraClasses.forEach(function (k) { set[k] = 1; });
     if (S.cls) set[S.cls] = 1;
     return Object.keys(set).sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); });
   }
-  // Built-in subjects the teacher deleted for a class are hidden (see QuestionLoader.getHiddenSubjects).
-  function hiddenFor(cls) {
-    var all = QL.getHiddenSubjects ? QL.getHiddenSubjects() : {};
-    return all[cls] || [];
-  }
-  function visibleBundled(cls) {
-    var b = (QL.getBundled() || {})[cls] || {}, hid = hiddenFor(cls), out = {};
-    Object.keys(b).forEach(function (k) { if (hid.indexOf(k) < 0) out[k] = b[k]; });
-    return out;
-  }
-  function isBuiltIn(cls, subject) {
-    return Object.prototype.hasOwnProperty.call(visibleBundled(cls), subject);
-  }
   function subjectOptions() {
     var set = {};
-    Object.keys(visibleBundled(S.cls)).forEach(function (k) { set[k] = 1; });
     Object.keys((window.questions || {})[S.cls] || {}).forEach(function (k) { set[k] = 1; });
     S.classDocs.forEach(function (d) { if (d.subject) set[d.subject] = 1; });
     (S.extraSubjects[S.cls] || []).forEach(function (k) { set[k] = 1; });
@@ -148,7 +134,7 @@
 
     var ans = -1;
     if (typeof ansRaw === 'number' || (typeof ansRaw === 'string' && /^\d+$/.test(ansRaw.trim()))) {
-      ans = Number(ansRaw);                                   // 0-based, same as data/questions.js
+      ans = Number(ansRaw);                                   // 0-based (0 = A)
     } else if (typeof ansRaw === 'string') {
       var t = ansRaw.trim();
       if (/^[A-Fa-f]$/.test(t)) ans = LETTERS.indexOf(t.toUpperCase());
@@ -257,19 +243,6 @@
     return data;
   }
 
-  // Hide / un-hide a built-in (data/questions.js) subject for one class. Saved in
-  // questionBank/_activePeriod.hiddenSubjects so students stop receiving it too.
-  async function setHidden(cls, subject, hide) {
-    var data = await writeSettings(function (d) {
-      var h = d.hiddenSubjects && typeof d.hiddenSubjects === 'object' && !Array.isArray(d.hiddenSubjects) ? d.hiddenSubjects : {};
-      var list = Array.isArray(h[cls]) ? h[cls].filter(function (s) { return s !== subject; }) : [];
-      if (hide) list.push(subject);
-      if (list.length) h[cls] = list; else delete h[cls];
-      d.hiddenSubjects = h;
-    });
-    QL.setHiddenSubjects(data.hiddenSubjects);
-  }
-
   /* ───────── subject: rename / delete (selected class only) ───────── */
   function subjectDocs(cls, subject) {
     return S.classDocs.filter(function (d) { return typeof d.subject === 'string' && d.subject.trim() === subject; });
@@ -282,11 +255,10 @@
     if (!S.cls || !S.subject) return;
     var cls = S.cls, subj = S.subject;
     await fetchClassDocs();
-    var docs = subjectDocs(cls, subj), builtIn = isBuiltIn(cls, subj);
+    var docs = subjectDocs(cls, subj);
     var total = docs.reduce(function (n, d) { return n + (Array.isArray(d.questions) ? d.questions.length : 0); }, 0);
     var msg = 'Delete the subject "' + subj + '" for ' + cls.toUpperCase() + ' only?\n\n' +
       (docs.length ? total + ' saved question' + (total === 1 ? '' : 's') + ' across ' + docs.length + ' session/term' + (docs.length === 1 ? '' : 's') + ' will be permanently deleted.' : 'It has no saved questions.') +
-      (builtIn ? '\nIts built-in default questions will also be removed for this class.' : '') +
       '\n\nOther classes are not affected. Students will no longer see this subject. Saved questions cannot be recovered.';
     if (!window.confirm(msg)) return;
 
@@ -298,7 +270,6 @@
         docs.slice(i, i + 400).forEach(function (d) { batch.delete(col.doc(d._id)); });
         await batch.commit();
       }
-      if (builtIn) await setHidden(cls, subj, true);
       if (S.extraSubjects[cls]) S.extraSubjects[cls] = S.extraSubjects[cls].filter(function (x) { return x !== subj; });
       if (window.questions && window.questions[cls]) delete window.questions[cls][subj];
       S.subject = '';
@@ -326,23 +297,7 @@
     if (S.form && !window.confirm('Discard the question you are editing?')) return;
 
     await fetchClassDocs();
-    var docs = subjectDocs(cls, old), builtIn = isBuiltIn(cls, old);
-    var live = QL.getActivePeriod(), liveKey = QL.periodKey(live.session, live.term);
-    // Students get built-in questions only while no saved document overrides them in the live period.
-    // Renaming a built-in subject therefore copies its built-in bank into the live period under the new name.
-    var overridesLive = docs.some(function (d) {
-      if (d.active === false || !Array.isArray(d.questions) || !d.questions.some(function (r) { return QL._cleanQuestion(r); })) return false;
-      return isLegacyDoc(d) || docKey(d) === liveKey;
-    });
-    var bundledQs = null;
-    if (builtIn && !overridesLive) {
-      bundledQs = JSON.parse(JSON.stringify(visibleBundled(cls)[old] || []));
-      if (!bundledQs.length) bundledQs = null;
-      else if (JSON.stringify(bundledQs).length > QL.MAX_DOC_CHARS) {
-        toast('The built-in questions for this subject are too large to move under a new name. Add a new subject and import them instead.', 'error', 8000);
-        return;
-      }
-    }
+    var docs = subjectDocs(cls, old);
 
     S.form = null; S.bulk = null; S.busy = true; draw();
     try {
@@ -361,13 +316,6 @@
         });
         await batch.commit();
       }
-      if (bundledQs) {
-        await col.doc(cls + '__' + slugNew + '__' + liveKey).set({
-          classKey: cls, subject: v, session: live.session, term: live.term, periodKey: liveKey,
-          questions: bundledQs, active: true, updatedAt: ts,
-        });
-      }
-      if (builtIn) await setHidden(cls, old, true);
       if (S.extraSubjects[cls]) S.extraSubjects[cls] = S.extraSubjects[cls].map(function (x) { return x === old ? v : x; });
       if (window.questions && window.questions[cls]) delete window.questions[cls][old];
       S.subject = v; S.filter = '';
@@ -495,7 +443,36 @@
       '.qm-cross-chip{display:inline-flex;align-items:center;gap:.4rem;min-height:36px;padding:.3rem .8rem;border:1px solid var(--border,#ccc);border-radius:99px;font-size:.75rem;cursor:pointer;user-select:none;}' +
       '.qm-cross-chip.on{background:var(--accent-subtle,rgba(0,122,255,.12));border-color:var(--accent,#007AFF);font-weight:600;}' +
       '.qm-cross-chip input{width:auto;margin:0;accent-color:var(--accent,#007AFF);}' +
-      '.qm details>summary{cursor:pointer;font-size:.8125rem;font-weight:600;}';
+      '.qm details>summary{cursor:pointer;font-size:.8125rem;font-weight:600;}' +
+      '.qmp-head{display:flex;flex-direction:column;gap:.15rem;margin-bottom:1rem;}' +
+      '.qmp-title{font-size:.9375rem;font-weight:700;}' +
+      '.qmp-group{margin-top:1rem;}' +
+      '.qmp-label{display:block;font-size:.75rem;font-weight:600;opacity:.75;margin-bottom:.4rem;}' +
+      '.qmp-chips{display:flex;flex-wrap:wrap;gap:.45rem;}' +
+      '.qmp-chip{position:relative;display:inline-flex;align-items:center;gap:.4rem;min-height:38px;padding:.3rem .85rem;border:1px solid var(--border,#d8d8de);border-radius:10px;font-size:.8125rem;cursor:pointer;user-select:none;background:var(--surface,#fff);transition:background .12s,border-color .12s;}' +
+      '.qmp-chip:hover{border-color:var(--accent,#007AFF);}' +
+      '.qmp-chip input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer;width:100% !important;height:100% !important;}' +
+      '.qmp-chip svg{width:14px;height:14px;flex:none;opacity:0;margin-left:-.3rem;width:0;transition:opacity .12s,width .12s,margin .12s;}' +
+      '.qmp-chip.on{background:var(--accent-subtle,rgba(0,122,255,.1));border-color:var(--accent,#007AFF);color:var(--accent,#007AFF);font-weight:600;}' +
+      '.qmp-chip.on svg{opacity:1;width:14px;margin-left:0;}' +
+      '.qmp-chip:focus-within{outline:2px solid var(--accent,#007AFF);outline-offset:2px;}' +
+      '.qmp-chip small{opacity:.65;font-weight:500;}' +
+      '.qmp-switch{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:1.1rem;padding:.7rem .85rem;border:1px solid var(--border,#e5e5ea);border-radius:10px;cursor:pointer;}' +
+      '.qmp-switch b{display:block;font-size:.8125rem;font-weight:600;}' +
+      '.qmp-switch span.d{display:block;font-size:.75rem;opacity:.65;margin-top:.1rem;}' +
+      '.qmp-switch input{position:absolute;opacity:0;width:1px !important;height:1px !important;}' +
+      '.qmp-track{flex:none;position:relative;width:40px;height:24px;border-radius:99px;background:var(--border,#cfcfd6);transition:background .15s;}' +
+      '.qmp-track::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s;}' +
+      '.qmp-switch input:checked+.qmp-track{background:var(--accent,#007AFF);}' +
+      '.qmp-switch input:checked+.qmp-track::after{transform:translateX(16px);}' +
+      '.qmp-switch:focus-within{outline:2px solid var(--accent,#007AFF);outline-offset:2px;}' +
+      '.qmp-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem 1rem;margin-top:1.1rem;padding-top:1rem;border-top:1px solid var(--border,#e5e5ea);}' +
+      '.qmp-sum{display:flex;flex-direction:column;min-width:0;}' +
+      '.qmp-sum strong{font-size:1.25rem;line-height:1.1;font-weight:700;}' +
+      '.qmp-sum span{font-size:.75rem;opacity:.7;}' +
+      '.qmp-foot .qm-btn{min-height:42px;padding:.5rem 1.25rem;font-weight:600;}' +
+      '@media (max-width:640px){.qmp-foot .qm-btn{width:100% !important;}}' +
+      '.qmp-hint{margin:.75rem 0 0;font-size:.75rem;opacity:.65;line-height:1.45;}';
     document.head.appendChild(st);
   }
 
@@ -545,6 +522,113 @@
     return h + '</div>';
   }
 
+  /* ───────── question paper (PDF) panel ───────── */
+  // Everything here works from S.classDocs (all saved periods of the selected class), so the
+  // chips only ever offer sessions / terms that really have questions.
+  function pdfDocs(subject) {
+    return S.classDocs.filter(function (d) {
+      return typeof d.subject === 'string' && d.subject.trim() === subject && Array.isArray(d.questions) && d.questions.length && d.active !== false;
+    });
+  }
+  function pdfPeriodOf(d) {
+    if (isLegacyDoc(d)) return { legacy: true, session: '', term: 0 };
+    var k = docKey(d), m = String(k).match(/^(\d{4})-(\d{4})__t(\d)$/);
+    return m ? { legacy: false, session: m[1] + '/' + m[2], term: Number(m[3]) } : null;
+  }
+  function pdfState() {
+    var P = S.pdf, subs = [];
+    if (P.cls !== S.cls) { P.cls = S.cls; P.subject = ''; P.ses = null; P.trm = null; }
+    S.classDocs.forEach(function (d) {
+      var n = typeof d.subject === 'string' ? d.subject.trim() : '';
+      if (n && subs.indexOf(n) < 0 && pdfDocs(n).length) subs.push(n);
+    });
+    subs.sort();
+    if (P.subject && subs.indexOf(P.subject) < 0) { P.subject = ''; P.ses = null; P.trm = null; }
+    if (!P.subject) { P.subject = subs.indexOf(S.subject) >= 0 ? S.subject : (subs[0] || ''); P.ses = null; P.trm = null; }
+    var docs = P.subject ? pdfDocs(P.subject) : [], sessions = [], terms = {}, legacy = 0;
+    docs.forEach(function (d) {
+      var p = pdfPeriodOf(d); if (!p) return;
+      if (p.legacy) { legacy += d.questions.length; return; }
+      if (sessions.indexOf(p.session) < 0) sessions.push(p.session);
+      terms[p.term] = 1;
+    });
+    sessions.sort().reverse();
+    if (!P.ses) {                                           // first look at this subject: current session, every term
+      P.ses = {}; P.trm = {};
+      var pick = sessions.indexOf(S.session) >= 0 ? S.session : sessions[0];
+      if (pick) P.ses[pick] = true;
+      Object.keys(terms).forEach(function (t) { P.trm[t] = true; });
+      if (!pick && legacy) P.ses[QPDF_LEGACY] = true;
+    }
+    var chosen = [], total = 0;
+    docs.forEach(function (d) {
+      var p = pdfPeriodOf(d); if (!p) return;
+      var on = p.legacy ? !!P.ses[QPDF_LEGACY] : (P.ses[p.session] && P.trm[p.term]);
+      if (on) { chosen.push(p); total += d.questions.length; }
+    });
+    return { subjects: subs, sessions: sessions, terms: Object.keys(terms).map(Number).sort(), legacy: legacy, chosen: chosen, total: total };
+  }
+  var QPDF_LEGACY = 'legacy';
+
+  function pdfPanelHtml() {
+    var P = S.pdf, st = pdfState();
+    var head = '<div class="qmp-head"><div class="qmp-title">Download question paper (PDF)</div>' +
+      '<div class="qm-muted">' + esc(S.cls.toUpperCase()) + ' · two columns per page, answers printed after each term’s questions.</div></div>';
+    if (!st.subjects.length) {
+      return '<div class="qm-card">' + head + '<p class="qm-muted" style="margin:0;">There are no saved questions for ' + esc(S.cls.toUpperCase() || 'this class') +
+        ' yet. Add or import some and they can be downloaded here.</p></div>';
+    }
+    var tick = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>';
+    function chip(kind, val, label, on, note) {
+      return '<label class="qmp-chip' + (on ? ' on' : '') + '"><input type="checkbox" data-pdf="' + kind + '|' + esc(val) + '"' + (on ? ' checked' : '') + ' />' +
+        tick + '<span>' + esc(label) + (note ? ' <small>' + esc(note) + '</small>' : '') + '</span></label>';
+    }
+    var ses = '', trm = '';
+    st.sessions.forEach(function (x) { ses += chip('ses', x, x, !!P.ses[x]); });
+    if (st.legacy) ses += chip('ses', QPDF_LEGACY, 'General bank', !!P.ses[QPDF_LEGACY], st.legacy + ' Qs');
+    st.terms.forEach(function (t) { trm += chip('trm', t, 'Term ' + t, !!P.trm[t]); });
+    var secs = st.chosen.length;
+    var sum = st.total
+      ? '<strong>' + st.total + ' question' + (st.total === 1 ? '' : 's') + '</strong><span>' + secs + ' term section' + (secs === 1 ? '' : 's') + ' selected</span>'
+      : '<strong>0 questions</strong><span>Tick a session and a term that has questions</span>';
+    return '<div class="qm-card">' + head +
+      '<div class="qm-field" style="flex:none;"><label for="qmPdfSubject">Subject</label><select id="qmPdfSubject">' +
+        st.subjects.map(function (n) { return '<option value="' + esc(n) + '"' + (n === P.subject ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select></div>' +
+      '<div class="qmp-group"><span class="qmp-label">Sessions</span><div class="qmp-chips">' + ses + '</div></div>' +
+      (trm ? '<div class="qmp-group"><span class="qmp-label">Terms</span><div class="qmp-chips">' + trm + '</div></div>' : '') +
+      '<label class="qmp-switch"><span><b>Include answers and explanations</b><span class="d">Printed on separate pages after each term’s questions</span></span>' +
+        '<input type="checkbox" data-pdf="answers|1"' + (P.answers ? ' checked' : '') + ' /><span class="qmp-track" aria-hidden="true"></span></label>' +
+      '<div class="qmp-foot"><div class="qmp-sum">' + sum + '</div>' +
+        '<button class="qm-btn qm-primary" data-act="pdf"' + (P.busy || !st.total ? ' disabled' : '') + '>' + (P.busy ? 'Preparing…' : 'Download PDF') + '</button></div>' +
+      '<p class="qmp-hint">A print window opens. Choose <strong>Save as PDF</strong> as the destination and switch off “Headers and footers”.</p></div>';
+  }
+  function drawPdf() { var h = $('#qmPdfPanel'); if (h) h.innerHTML = pdfPanelHtml(); }
+
+  function onPdfChange(t) {
+    var P = S.pdf;
+    if (t.id === 'qmPdfSubject') { P.subject = t.value; P.ses = null; P.trm = null; return drawPdf(); }
+    var parts = String(t.dataset.pdf).split('|'), kind = parts[0], val = parts.slice(1).join('|');
+    if (kind === 'answers') P.answers = !!t.checked;
+    else if (kind === 'ses') P.ses[val] = !!t.checked;
+    else if (kind === 'trm') P.trm[val] = !!t.checked;
+    drawPdf();
+  }
+
+  async function runPdf() {
+    var P = S.pdf, st = pdfState();
+    if (!window.QuestionPdf) { toast('The PDF tool did not load. Refresh the page and try again.', 'error'); return; }
+    if (!st.total) return;
+    P.busy = true; drawPdf();
+    try {
+      var r = await QuestionPdf.generate({ classKey: S.cls, subject: P.subject, answers: P.answers, periods: st.chosen });
+      if (!r.ok) toast(r.reason || 'Could not prepare the PDF.', 'warning', 6000);
+      else toast('Ready: choose “Save as PDF” in the print window.', 'success', 6000);
+    } catch (e) {
+      toast('Could not prepare the PDF: ' + (e.message || e), 'error', 7000);
+    } finally { P.busy = false; drawPdf(); }
+  }
+
+
   function draw() {
     if (!S.root) return;
     var live = QL.getActivePeriod();
@@ -553,11 +637,10 @@
     S.classDocs.forEach(function (d) {
       if (d.periodKey === QL.periodKey(S.session, S.term) && Array.isArray(d.questions)) counts[d.subject] = d.questions.length;
     });
-    var bundled = visibleBundled(S.cls);
 
     var subjOpts = subjectOptions().map(function (s) {
       var n = counts[s];
-      return { value: s, text: s + (n ? ' (' + n + ')' : (bundled[s] ? ' (default bank)' : '')) };
+      return { value: s, text: s + (n ? ' (' + n + ')' : '') };
     });
     subjOpts.push({ value: '__new', text: '+ New subject…' });
     var clsOpts = classOptions().map(function (c) { return { value: c, text: c.toUpperCase() }; });
@@ -584,16 +667,14 @@
     if (!listHtml) listHtml = '<p class="qm-muted" style="margin:.5rem 0;">' +
       (S.questions.length ? 'No question matches your search.' :
         'No questions yet for ' + esc(S.cls.toUpperCase()) + ' · ' + esc(S.subject || '—') + ' · ' + esc(periodLabel(S.session, S.term)) +
-        '. Add one, import a JSON file, or copy from another term below.' +
-        (bundled[S.subject] ? ' Students currently get the built-in default bank for this subject (' + bundled[S.subject].length + ' questions) until you save questions here.' : '')) + '</p>';
+        '. Add one, import a JSON file, or copy from another term below.') + '</p>';
 
-    // copy-from sources: other periods of the same class+subject, plus built-in bank
+    // copy-from sources: other periods of the same class+subject
     var srcOpts = '';
     S.classDocs.forEach(function (d) {
       if (d.subject === S.subject && d.periodKey && d.periodKey !== QL.periodKey(S.session, S.term) && Array.isArray(d.questions) && d.questions.length)
         srcOpts += '<option value="' + esc(d._id) + '">' + esc(periodLabel(d.session, d.term)) + ' (' + d.questions.length + ')</option>';
     });
-    if (bundled[S.subject] && bundled[S.subject].length) srcOpts += '<option value="__bundled">Built-in default bank (' + bundled[S.subject].length + ')</option>';
 
     S.root.innerHTML =
       '<div class="qm">' +
@@ -624,6 +705,7 @@
         '<button class="qm-btn qm-primary" data-act="add"' + (S.busy || !S.subject ? ' disabled' : '') + '>+ Add question</button></div></div>' +
         '<div id="qmList">' + listHtml + '</div></div>' +
 
+      '<div id="qmPdfPanel">' + pdfPanelHtml() + '</div>' +
       '<div id="qmForm"></div>' +
 
       '<div class="qm-card"><details id="qmBulkBox"' + (S.bulkOpen ? ' open' : '') + '><summary>Bulk upload / copy / export</summary><div style="margin-top:.75rem;display:flex;flex-direction:column;gap:.75rem;">' +
@@ -949,13 +1031,6 @@
       v = v.replace(/\s+/g, ' ');
       if (v.length > 60 || /[\/\\]/.test(v)) { toast('Subject names must be under 60 characters and not contain / or \\.', 'warning', 5000); return; }
       var existing = subjectOptions().find(function (x) { return x.toLowerCase() === v.toLowerCase(); });
-      if (!existing) {                                   // typing the name of a deleted built-in subject restores it
-        var hid = hiddenFor(S.cls).find(function (x) { return x.toLowerCase() === v.toLowerCase(); });
-        if (hid) {
-          try { await setHidden(S.cls, hid, false); existing = hid; toast('Restored the built-in "' + hid + '" subject.', 'success', 5000); QL.load({ force: true }); }
-          catch (e) { toast('Could not restore that subject: ' + (e.message || e), 'error', 6000); return; }
-        }
-      }
       v = existing || v;
       if (!existing) { (S.extraSubjects[S.cls] = S.extraSubjects[S.cls] || []).push(v); }
       S.subject = v;
@@ -970,6 +1045,7 @@
     var act = t.dataset.act, i = Number(t.dataset.i);
     if (S.busy && act !== 'cancelq' && act !== 'cancelnew') return;
 
+    if (act === 'pdf') return runPdf();
     if (act === 'golive') return setLivePeriod();
     if (act === 'add') { S.form = blankForm(); drawForm(); var h = $('#qmForm'); if (h) h.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
     if (act === 'edit') { S.form = formFromQuestion(i); drawForm(); var h2 = $('#qmForm'); if (h2) h2.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
@@ -985,7 +1061,7 @@
     if (act === 'saveq') return saveForm(false);
     if (act === 'saveq-next') return saveForm(true);
     if (act === 'del') {
-      if (!window.confirm('Delete question ' + (i + 1) + '?' + (S.questions.length === 1 ? ' This is the last one, so students will go back to the built-in default bank for this subject (if any).' : ''))) return;
+      if (!window.confirm('Delete question ' + (i + 1) + '?' + (S.questions.length === 1 ? ' This is the last one, so students will get no questions for this subject until you add more.' : ''))) return;
       var l = S.questions.slice(); l.splice(i, 1); S.form = null;
       return void (await saveQuestions(l, 'Question deleted.'));
     }
@@ -1023,8 +1099,7 @@
   async function copyFrom() {
     var sel = $('#qmCopySrc'); if (!sel) return;
     var src;
-    if (sel.value === '__bundled') src = (visibleBundled(S.cls)[S.subject]) || [];
-    else {
+    {
       var d = S.classDocs.find(function (x) { return x._id === sel.value; });
       src = d && Array.isArray(d.questions) ? d.questions : [];
     }
@@ -1049,6 +1124,7 @@
 
   function onChange(e) {
     var t = e.target;
+    if (t.dataset && t.dataset.pdf || t.id === 'qmPdfSubject') return void onPdfChange(t);
     if (t.dataset && t.dataset.cross) { var cp = t.dataset.cross.split('|'); return void setCrossClass(cp[0], cp[1], !!t.checked); }
     if (t.dataset && t.dataset.free) { return void setFreeSelect(t.id === 'qmFreeAll' ? 'all' : t.id.slice(7), t.value); }
     if (['qmSession', 'qmTerm', 'qmClass', 'qmSubject'].indexOf(t.id) >= 0) return void onSelectionChange(t.id.slice(2));

@@ -9,7 +9,7 @@
    Collection  questionBank          (one document per class + subject)
    Document id <classKey>__<subject>  e.g.  jss1__English_Studies
    Fields
-     classKey   string   e.g. "jss1"  (same keys as data/questions.js)
+     classKey   string   e.g. "jss1"  (lower-case, no spaces)
      subject    string   e.g. "English Studies"
      questions  array    [{ q, opts, ans, exp, svg?, optSvg?, expSvg? }, …]
      active     boolean  optional — set false to hide a document
@@ -35,26 +35,21 @@
 
    Behaviour
    ---------
-   - data/questions.js is still loaded and is the fallback. If the backend is
-     empty, unreachable, slow (8 s timeout) or blocked by security rules, the
-     app silently keeps using the bundled questions.
-   - For every class/subject found in the backend, that subject's questions
-     REPLACE the bundled ones. Subjects not in the backend stay as bundled.
+   - Firestore is the ONLY source of questions (there is no bundled question file).
+     If the backend is empty, unreachable, slow (8 s timeout) or blocked by security
+     rules, window.questions stays an empty object and the app carries on; the exam
+     screens show their usual "no questions yet" state.
    - Invalid questions are skipped (and logged); a document with no valid
      questions is ignored.
    - load() never throws and only hits the network once per page load.
-   - A broken or missing data/questions.js (e.g. a SyntaxError) must never stop
-     anyone from logging in: window.questions is always an object after this file
-     runs, and unusable classes / subjects / questions are dropped, not thrown on.
-     QuestionLoader.status.bundledOk tells the UI whether the bundle loaded.
+   - window.questions is always an object once this file has run, so login, chat and
+     the other tools are never affected by a missing question bank.
 
    Firestore note: Firestore does not allow arrays inside arrays. If a question
    needs several diagrams for ONE option, store the diagrams as a JSON string:
      diagrams: JSON.stringify({ svg: …, optSvg: […], expSvg: … })
    and it is unpacked here.
 
-   Teacher helper (browser console while logged in as the teacher):
-     QuestionLoader.seedFromBundled()   // copies the bundled bank into Firestore
    ============================================================ */
 (function () {
   'use strict';
@@ -66,8 +61,7 @@
   var _promise = null;
 
   var status = {
-    source:    'bundled', // 'bundled' | 'backend'
-    bundledOk: true,      // false when data/questions.js failed to load / parse
+    source:    'none',    // 'none' | 'backend'
     docs:      0,         // backend documents applied
     skipped:   0,         // invalid questions skipped
     error:     null,      // last error message, if any
@@ -75,58 +69,8 @@
 
   function isPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 
-  // Lenient shape check used on the bundled bank. Keeps the ORIGINAL object
-  // (unlike cleanQuestion, which rebuilds it) so no extra fields are lost.
-  function isUsable(q) {
-    if (!isPlainObject(q)) return false;
-    if (!Array.isArray(q.opts) || q.opts.length < 2) return false;
-    var ans = Number(q.ans);
-    if (q.ans == null || q.ans === '' || !isFinite(ans) || ans % 1 !== 0 || ans < 0 || ans >= q.opts.length) return false;
-    var hasText = typeof q.q === 'string' && q.q.trim() !== '';
-    return hasText || q.svg != null;
-  }
-
-  // Returns a safe { classKey: { subject: [questions] } } copy of whatever was loaded.
-  // Non-object classes are dropped; non-array subjects are dropped; unusable questions
-  // are skipped. A subject whose questions are ALL unusable is kept as an empty array
-  // so the home screen can flag it instead of silently hiding it.
-  function normalizeBank(raw) {
-    var out = {};
-    if (!isPlainObject(raw)) return out;
-    Object.keys(raw).forEach(function (cls) {
-      var subjects = raw[cls];
-      if (!isPlainObject(subjects)) return;
-      var key = normClass(cls);
-      if (!key) return;
-      if (!out[key]) out[key] = {};
-      Object.keys(subjects).forEach(function (subj) {
-        if (!Array.isArray(subjects[subj])) return;
-        var good = subjects[subj].filter(isUsable);
-        if (good.length !== subjects[subj].length) {
-          console.warn('[QuestionLoader] ' + cls + ' / ' + subj + ': skipped ' +
-                       (subjects[subj].length - good.length) + ' unusable question(s).');
-        }
-        out[key][subj] = good;
-      });
-    });
-    return out;
-  }
-
-  // Snapshot of the bundled bank (data/questions.js loads before this file).
-  // If that file had a SyntaxError, window.questions is undefined here — carry on with
-  // an empty bank so the rest of the app (login, chat, tools…) is unaffected.
-  var _bundled;
-  try {
-    status.bundledOk = isPlainObject(window.questions) && Object.keys(window.questions).length > 0;
-    if (!status.bundledOk) console.error('[QuestionLoader] data/questions.js did not load (syntax error or empty) — starting with an empty bank.');
-    _bundled = normalizeBank(window.questions);
-  } catch (e) {
-    status.bundledOk = false;
-    console.error('[QuestionLoader] could not read the bundled question bank:', e);
-    _bundled = {};
-  }
-  window.questions = _bundled;
-
+  // Always an object, so code that reads window.questions never has to check for undefined.
+  window.questions = {};
 
   // ── Academic period helpers ────────────────────────────────
   function defaultPeriod(d) {
@@ -304,30 +248,15 @@
   // ── Parsed backend documents + student period choice ───────
   var _parsed = [];                       // [{ cls, subj, legacy, key, session, term, questions }]
   var _free   = { all: true, classes: {} };   // who may pick their own session / term
-  // Built-in (data/questions.js) subjects the teacher deleted for a class: { classKey: { Subject: true } }.
-  // Stored in questionBank/_activePeriod.hiddenSubjects = { classKey: ['Subject', …] }.
-  var _hidden = {};
   var _open = {};            // cross-class access: { sourceClass: [viewer classes] }
   var SEL_KEY = 'vtx_period_sel';
 
-  function normHidden(h) {
-    var out = {};
-    if (!isPlainObject(h)) return out;
-    Object.keys(h).forEach(function (c) {
-      var k = normClass(c);
-      if (!k || !Array.isArray(h[c])) return;
-      h[c].forEach(function (s) {
-        if (typeof s === 'string' && s.trim()) { (out[k] = out[k] || {})[s.trim()] = true; }
-      });
-    });
-    return out;
-  }
   var _selected = null;                   // null = live period
 
   function samePeriod(a, b) { return periodKey(a.session, a.term) === periodKey(b.session, b.term); }
 
   function ingest(snap) {
-    _parsed = []; _free = { all: true, classes: {} }; _hidden = {}; _open = {};
+    _parsed = []; _free = { all: true, classes: {} }; _open = {};
     activePeriod = defaultPeriod();
     status.periodSource = 'date';
     var skipped = 0;
@@ -340,7 +269,6 @@
             activePeriod = { session: normSession(data.session), term: normTerm(data.term) };
             status.periodSource = 'teacher';
           }
-          _hidden = normHidden(data.hiddenSubjects);
           // Cross-class access: { sourceClass: [classes allowed to take its exams] }
           if (data.crossClass && typeof data.crossClass === 'object') {
             Object.keys(data.crossClass).forEach(function (src) {
@@ -395,18 +323,13 @@
   }
 
   // Builds window.questions for one period.
-  //   live period : bundled < old (no session/term) documents < documents of that period
+  //   live period : old (no session/term) documents < documents of that period
   //   other period: ONLY documents of that exact period (no fallbacks), so a student never
-  //                 gets built-in or other-term questions labelled as a different term.
+  //                 gets other-term questions labelled as a different term.
   function rebuild(period) {
     var isLive = samePeriod(period, activePeriod);
     var key = periodKey(period.session, period.term);
     var merged = {}, applied = 0;
-    if (isLive) Object.keys(_bundled).forEach(function (cls) {
-      var hid = _hidden[cls] || {};
-      merged[cls] = {};
-      Object.keys(_bundled[cls]).forEach(function (subj) { if (!hid[subj]) merged[cls][subj] = _bundled[cls][subj]; });
-    });
 
     [true, false].forEach(function (legacyPass) {
       _parsed.forEach(function (d) {
@@ -422,10 +345,10 @@
     _selected = isLive ? null : { session: normSession(period.session), term: normTerm(period.term) };
     status.selected = _selected ? { session: _selected.session, term: _selected.term } : { session: activePeriod.session, term: activePeriod.term };
     if (isLive) {
-      status.source = applied > 0 ? 'backend' : 'bundled';
+      status.source = applied > 0 ? 'backend' : 'none';
       status.docs   = applied;
-      if (!applied) console.info('[QuestionLoader] backend returned no usable questions for ' +
-                                 activePeriod.session + ' term ' + activePeriod.term + ' — using bundled bank.');
+      if (!applied) console.info('[QuestionLoader] no questions saved for ' +
+                                 activePeriod.session + ' term ' + activePeriod.term + ' yet.');
     }
   }
 
@@ -532,7 +455,7 @@
   function getFreeSelect() { return JSON.parse(JSON.stringify(_free)); }
 
   // Subject names a class has in a given session/term, WITHOUT touching window.questions.
-  // Mirrors rebuild(): the live period = bundled subjects (minus hidden ones) + old undated
+  // Mirrors rebuild(): the live period = old undated
   // documents + documents of that period; any other period = ONLY documents of that exact
   // period. Pass classKey = '' (or null) for the subjects of every class. Used by the teacher's
   // task form so the subject list matches the session/term and the class the task really uses.
@@ -543,11 +466,6 @@
       : activePeriod;
     var isLive = samePeriod(p, activePeriod), key = periodKey(p.session, p.term);
     var seen = {};
-    if (isLive) Object.keys(_bundled).forEach(function (cls) {
-      if (c && cls !== c) return;
-      var hid = _hidden[cls] || {};
-      Object.keys(_bundled[cls]).forEach(function (s) { if (!hid[s]) seen[s] = 1; });
-    });
     _parsed.forEach(function (d) {
       if (c && d.cls !== c) return;
       if (d.legacy ? isLive : d.key === key) seen[d.subj] = 1;
@@ -567,16 +485,11 @@
     return out.sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); });
   }
 
-  // Hidden built-in subjects as { classKey: ['Subject', …] } (a copy).
-  function getHiddenSubjects() {
-    var out = {};
-    Object.keys(_hidden).forEach(function (c) { out[c] = Object.keys(_hidden[c]); });
-    return out;
-  }
-  // Teacher tab: apply a just-saved hidden list immediately, without waiting for a reload.
-  function setHiddenSubjects(map) {
-    _hidden = normHidden(map);
-    try { rebuild(getSelectedPeriod()); } catch (e) { console.warn('[QuestionLoader] rebuild failed:', e); }
+  // Every class that has at least one saved question document (any session / term).
+  function getClasses() {
+    var seen = {};
+    _parsed.forEach(function (d) { seen[d.cls] = 1; });
+    return Object.keys(seen).sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); });
   }
 
   function load(opts) {
@@ -587,14 +500,14 @@
         if (!window.fbDb) throw new Error('Firestore not ready');
         var snap = await withTimeout(window.fbDb.collection(COLLECTION).get(), TIMEOUT_MS);
         if (!snap || snap.empty) {
-          console.info('[QuestionLoader] "' + COLLECTION + '" is empty — using bundled bank.');
+          console.info('[QuestionLoader] "' + COLLECTION + '" is empty — no questions yet.');
         } else {
           applySnapshot(snap);
         }
         status.error = null;
       } catch (err) {
         status.error = (err && err.message) || String(err);
-        console.warn('[QuestionLoader] could not load from backend, using bundled bank:', status.error);
+        console.warn('[QuestionLoader] could not load questions from the backend:', status.error);
       }
       return status;
     })();
@@ -602,45 +515,18 @@
     return _promise;
   }
 
-  // Teacher-only helper: copy the bundled bank into Firestore (one document per class+subject).
-  async function seedFromBundled() {
-    if (!window.AppState || !window.AppState.isTeacher) throw new Error('Teacher login required.');
-    var db = window.fbDb;
-    var batch = db.batch(), n = 0, writes = 0, tooBig = [];
-
-    Object.keys(_bundled).forEach(function (cls) {
-      Object.keys(_bundled[cls]).forEach(function (subject) {
-        var questions = JSON.parse(JSON.stringify(_bundled[cls][subject]));   // strips undefined
-        if (JSON.stringify(questions).length > MAX_DOC_CHARS) { tooBig.push(cls + '/' + subject); return; }
-        var ref = db.collection(COLLECTION).doc(cls + '__' + slug(subject));
-        batch.set(ref, {
-          classKey: cls, subject: subject, questions: questions, active: true,
-          updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-        });
-        n++;
-      });
-    });
-
-    if (n > 500) throw new Error('Too many documents for one batch (' + n + ').');
-    if (n) { await batch.commit(); writes = n; }
-    console.info('[QuestionLoader] seeded ' + writes + ' documents.' +
-                 (tooBig.length ? ' Too large to store as one document: ' + tooBig.join(', ') : ''));
-    return { written: writes, tooLarge: tooBig };
-  }
-
   window.QuestionLoader = {
-    load: load, status: status, seedFromBundled: seedFromBundled,
+    load: load, status: status,
     COLLECTION: COLLECTION, MAX_DOC_CHARS: MAX_DOC_CHARS,
-    getBundled: function () { return _bundled; },
+    getClasses: getClasses,
     getActivePeriod: function () { return { session: activePeriod.session, term: activePeriod.term }; },
     setTaskPeriod: setTaskPeriod, getTaskPeriod: getTaskPeriod, classHasPeriod: classHasPeriod,
     getSelectedPeriod: getSelectedPeriod, selectPeriod: selectPeriod, applyForClass: applyForClass,
     shuffle: shuffle, shuffleGrouped: shuffleGrouped, fillPassages: fillPassages, shuffleOptions: shuffleOptions, keepsOrder: keepsOrder,
     periodsFor: periodsFor, freeSelectAllowed: freeSelectAllowed, getFreeSelect: getFreeSelect, subjectsFor: subjectsFor,
     getCrossClass: getCrossClass, openClassesFor: openClassesFor,
-    getHiddenSubjects: getHiddenSubjects, setHiddenSubjects: setHiddenSubjects,
     defaultPeriod: defaultPeriod, normSession: normSession, normTerm: normTerm,
     periodKey: periodKey, normClass: normClass, slug: slug,
-    _cleanQuestion: cleanQuestion, _normalizeBank: normalizeBank
+    _cleanQuestion: cleanQuestion
   };
 })();

@@ -44,9 +44,7 @@
     BASE_CLASSES.forEach(function (k) { set[k] = 1; });
     try {
       var QL = window.QuestionLoader;
-      [QL && QL.getBundled ? QL.getBundled() : {}, window.questions || {}].forEach(function (b) {
-        Object.keys(b || {}).forEach(function (k) { set[k] = 1; });
-      });
+      (QL && QL.getClasses ? QL.getClasses() : []).concat(Object.keys(window.questions || {})).forEach(function (k) { set[k] = 1; });
     } catch (e) { /* ignore */ }
     Object.keys(S.cfg).forEach(function (id) {
       ((S.cfg[id] && S.cfg[id].classes) || []).forEach(function (k) { set[k] = 1; });

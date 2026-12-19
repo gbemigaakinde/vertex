@@ -121,7 +121,7 @@
 
     // Start loading the question bank from the backend now; it runs alongside the profile
     // load and is awaited before the first screen that needs questions. load() never
-    // rejects — on any failure the bundled questions stay in use.
+    // rejects — on any failure the question bank simply stays empty.
     var _qbReady = window.QuestionLoader ? window.QuestionLoader.load() : Promise.resolve();
 
     // ── Teacher path ──
