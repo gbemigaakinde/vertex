@@ -4,7 +4,7 @@
 
 'use strict';
 
-const CACHE_VERSION = 'v1.24.16';
+const CACHE_VERSION = 'v1.24.17';
 const STATIC_CACHE  = `static-${CACHE_VERSION}`;
 const CDN_CACHE     = `cdn-${CACHE_VERSION}`;
 
@@ -43,7 +43,7 @@ const CORE_ASSETS = [
   '/js/threedclass.js', '/js/threedclass-periodic.js', '/js/threedclass-biology.js',
   '/js/threedclass-physics.js', '/js/threedclass-live.js',
   '/js/student-sync.js', '/js/teacher-push.js', '/js/storage.js', '/viewer.js',
-  '/js/filemanager.js', '/js/question-manager.js', '/js/question-pdf.js', '/js/skills-manager.js', '/js/exam-history.js', '/js/teacher.js', '/js/speech.js',
+  '/js/filemanager.js', '/js/question-manager.js', '/js/question-pdf.js', '/vendor/html2canvas.min.js', '/js/skills-manager.js', '/js/exam-history.js', '/js/teacher.js', '/js/speech.js',
   '/js/activitylog.js', '/js/exam.js', '/js/proctor.js', '/js/notifications.js', '/js/avatar.js',
   '/js/reactions.js', '/js/settings.js', '/js/session-reminders.js', '/js/msgnotif.js',
   '/js/game.js', '/js/echogrid.js', '/js/chess.js', '/js/landing.js', '/js/app.js', '/js/voice-notes.js', '/js/vendor/lame.min.js', '/js/vendor/mp3-worker.js', '/js/installPrompt.js',
