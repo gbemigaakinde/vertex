@@ -10,7 +10,10 @@
    Layout
    ------
    - A4 pages; every page is split into TWO columns so a sheet can be
-     folded / cut / photocopied economically.
+     folded / cut / photocopied economically. Sheets are built in code (see paginate) instead of relying on
+     CSS multi-column / @page margin boxes, which mobile browsers do not support.
+   - @page margin is 0, so the browser has no margin to print its own URL / date / page-number header and
+     footer in (phones cannot switch those off). The running header and "n / N" are drawn on the sheet.
    - Selected sessions and terms are printed in order (oldest first). Each
      term starts on a new page, with its questions in two columns.
    - Answers + explanations for a term are printed AFTER that term's
@@ -126,10 +129,29 @@
       '<ol class="opts opts-' + lay + '">' + opts + '</ol></div></article>';
   }
 
+  // A passage is written as small <span class="pp"> pieces (sentences / lines). Normally they read as one
+  // paragraph; if a passage is taller than a whole column the page builder moves the trailing pieces into the
+  // next column, so nothing is ever cut off. Maths ($…$) is never split.
+  var MATH_RE = /\$\$[\s\S]*?\$\$|\$[^$]*?\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]/g;
+  function pieces(text) {
+    var blocks = [], t = String(text == null ? '' : text).replace(MATH_RE, function (m) {
+      blocks.push(m); return '\u0001' + (blocks.length - 1) + '\u0002';
+    });
+    var out = [], cur = '', i = 0, n = t.length;
+    while (i < n) {
+      var c = t.charAt(i); cur += c; i++;
+      var end = c === '\n' || ((c === '.' || c === '!' || c === '?') && /\s/.test(t.charAt(i)));
+      if (end) { while (i < n && /\s/.test(t.charAt(i))) { cur += t.charAt(i); i++; } out.push(cur); cur = ''; }
+    }
+    if (cur) out.push(cur);
+    return out.map(function (x) { return x.replace(/\u0001(\d+)\u0002/g, function (_, k) { return blocks[parseInt(k, 10)]; }); });
+  }
+
   function passageHtml(q, first, count) {
+    var body = pieces(q.passage).map(function (x) { return '<span class="pp">' + rich(x) + '</span>'; }).join('');
     return '<section class="passage"><header><span class="pk">' + esc(q.passageTitle || 'Passage') + '</span>' +
-      (count > 1 ? '<span class="pc">Questions ' + first + '–' + (first + count - 1) + '</span>' : '') + '</header>' +
-      '<div class="pb">' + rich(q.passage) + '</div></section>';
+      (count > 1 ? '<span class="pn">Questions ' + first + '–' + (first + count - 1) + '</span>' : '') + '</header>' +
+      '<div class="pb">' + body + '</div></section>';
   }
 
   // Closing mark, placed INSIDE the last entry. A separate element after the columns can be pushed onto a
@@ -141,14 +163,17 @@
   }
 
   function questionsBlock(list) {
-    var html = '', i = 0;
+    var html = '', i = 0, lastPid = null;
     while (i < list.length) {
       var q = list[i];
-      if (q.passageId && q.passage) {
+      // fillPassages() copies the passage onto every question that shares it, so print it only once,
+      // before the first question of a run (not again before each sibling).
+      if (q.passageId && q.passage && q.passageId !== lastPid) {
         var j = i, cnt = 0;
         while (j < list.length && list[j].passageId === q.passageId) { cnt++; j++; }
         html += passageHtml(q, i + 1, cnt);
       }
+      lastPid = q.passageId || null;
       html += questionHtml(q, i + 1);
       i++;
     }
@@ -169,99 +194,115 @@
     return { key: key, ex: ex };
   }
 
-  function css(model) {
-    var head = (model.className || '').toUpperCase() + ' · ' + model.subject;
+  function css() {
+    var F = 'Inter,"Helvetica Neue",Arial,"Segoe UI",sans-serif';
     return '' +
-'@page{size:A4;margin:23mm 13mm 17mm;' +
-  '@top-left{content:"VERTEX";font:600 6.4pt/1 Inter,"Helvetica Neue",Arial,sans-serif;letter-spacing:.24em;color:#111;vertical-align:bottom;background:linear-gradient(#9aa0a8,#9aa0a8) no-repeat 0 calc(100% - 4.6mm)/100% .35pt;padding-bottom:7mm;}' +
-  '@top-right{content:"' + cssStr(head) + '";font:500 6.8pt/1 Inter,"Helvetica Neue",Arial,sans-serif;letter-spacing:.04em;color:#444;vertical-align:bottom;background:linear-gradient(#9aa0a8,#9aa0a8) no-repeat 0 calc(100% - 4.6mm)/100% .35pt;padding-bottom:7mm;}' +
-  '@bottom-center{content:counter(page) " / " counter(pages);font:500 6.8pt/1 Inter,"Helvetica Neue",Arial,sans-serif;color:#555;letter-spacing:.06em;vertical-align:top;padding-top:3mm;}' +
-'}' +
-'@page :first{@top-left{content:none;background:none}@top-right{content:none;background:none}}' +
+/* margin 0 = there is no page margin for the browser to print its own header / footer URL, date and page
+   number into. This is the only way to hide them on phones, where the print dialog has no such switch.
+   Our own margins, running header and page numbers are drawn inside each .sheet instead. */
+'@page{size:A4;margin:0}' +
 '*{box-sizing:border-box}' +
 'html{-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
-'body{margin:0;color:#111;background:#fff;font:400 8.9pt/1.45 Inter,"Helvetica Neue",Arial,"Segoe UI",sans-serif;font-feature-settings:"tnum" 1,"cv11" 1;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-wrap:break-word;hyphens:manual}' +
+'html,body{margin:0;padding:0}' +
+'body{color:#111;background:#fff;font:400 8.9pt/1.45 ' + F + ';font-feature-settings:"tnum" 1,"cv11" 1;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-wrap:break-word;hyphens:manual;-webkit-text-size-adjust:100%;text-size-adjust:100%}' +
 'p{margin:0}' +
+'[hidden]{display:none!important}' +
+
+/* one A4 sheet: fixed size, two real column boxes */
+'.sheet{position:relative;width:210mm;height:296.5mm;overflow:hidden;background:#fff;padding:23mm 13mm 17mm;break-after:page;page-break-after:always}' +
+'.sheet.first{padding-top:15mm}' +
+'.sheet:last-child{break-after:auto;page-break-after:auto}' +
+'.pbody{height:100%;display:flex;flex-direction:column}' +
+'.ptop{flex:none}' +
+'.pcols{flex:1 1 auto;min-height:0;position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr);column-gap:9mm}' +
+'.pcols.two::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:.4pt;background:#cfd3d8;transform:translateX(-50%)}' +
+'.pc{position:relative;min-height:0;overflow:hidden}' +
+'.run{position:absolute;left:13mm;right:13mm;top:11mm;height:7.4mm;display:flex;justify-content:space-between;align-items:flex-end;padding-bottom:2.4mm;border-bottom:.35pt solid #9aa0a8}' +
+'.rl{font:600 6.4pt/1 ' + F + ';letter-spacing:.24em;color:#111}' +
+'.rr{font:500 6.8pt/1 ' + F + ';letter-spacing:.04em;color:#444}' +
+'.foot{position:absolute;left:0;right:0;bottom:8mm;text-align:center;font:500 6.8pt/1 ' + F + ';color:#555;letter-spacing:.06em}' +
 
 /* masthead */
-'.mast{margin:0 0 8mm;break-after:avoid}' +
+'.mast{margin:0 0 8mm}' +
 '.brand{display:flex;align-items:center;justify-content:space-between;margin-bottom:8mm}' +
 '.brand b{font-weight:800;font-size:8pt;letter-spacing:.34em;text-transform:uppercase;color:#0b6b68}' +
 '.brand span{font-size:7pt;letter-spacing:.1em;text-transform:uppercase;color:#555}' +
 '.mast h1{margin:0;font-weight:800;font-size:29pt;line-height:1.04;letter-spacing:-.028em}' +
-'.mast .sub{margin-top:2.6mm;font-size:11pt;font-weight:600;color:#333;letter-spacing:.02em}' +
+'.mast .sub{margin-top:2.6mm;font-size:11pt;font-weight:500;color:#333;letter-spacing:.02em}' +
 '.mast .sub i{display:inline-block;width:1.1mm;height:1.1mm;border-radius:50%;background:#a8480c;margin:0 2.4mm;vertical-align:middle;position:relative;top:-.2mm}' +
-'.mast .sub{font-weight:500}' +
 '.strip{display:flex;margin-top:5.5mm;height:1.5mm;width:34mm;border-radius:1mm;overflow:hidden}' +
 '.strip span{flex:1}' +
 
-/* sections */
-'.sec{break-before:page}' +
-'.sec.first{break-before:auto}' +
-'.banner{display:flex;align-items:baseline;justify-content:space-between;gap:6mm;padding:0 0 2.6mm;margin:0 0 4.5mm;border-bottom:1.4pt solid var(--c);break-after:avoid}' +
+/* term banner */
+'.banner{display:flex;align-items:baseline;justify-content:space-between;gap:6mm;padding:0 0 2.6mm;margin:0 0 4.5mm;border-bottom:1.4pt solid var(--c)}' +
 '.banner h2{margin:0;font-size:15.5pt;font-weight:800;letter-spacing:-.015em;line-height:1.1;color:var(--c)}' +
 '.banner h2 em{font-style:normal;font-weight:500;color:#555;margin-left:1mm}' +
 '.banner .bm{font-size:7pt;letter-spacing:.1em;text-transform:uppercase;color:var(--c);font-weight:700;text-align:right;white-space:nowrap;background:var(--t);padding:1.1mm 2.4mm;border-radius:5mm}' +
-'.cols{column-count:2;column-gap:9mm;column-rule:.4pt solid #cfd3d8;orphans:3;widows:3}' +
 
 /* question */
-'.q{display:grid;grid-template-columns:6.2mm 1fr;column-gap:1.6mm;margin:0 0 4.4mm;break-inside:avoid;page-break-inside:avoid}' +
+'.q{display:grid;grid-template-columns:6.2mm minmax(0,1fr);column-gap:1.6mm;margin:0 0 4.4mm}' +
 '.qn{font-weight:800;font-size:8.9pt;line-height:1.45;text-align:right;padding-right:.6mm;color:var(--c);font-variant-numeric:tabular-nums}' +
 '.qt{white-space:pre-line;font-weight:500;line-height:1.42}' +
 '.qt u,.ot u{text-underline-offset:.5pt}' +
 '.opts{list-style:none;margin:1.7mm 0 0;padding:0;display:grid;gap:1.05mm 3mm}' +
-'.opts-stack{grid-template-columns:1fr}' +
-'.opts-grid{grid-template-columns:1fr 1fr}' +
+'.opts-stack{grid-template-columns:minmax(0,1fr)}' +
+'.opts-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}' +
 '.opts-row{grid-template-columns:repeat(4,auto);justify-content:start;column-gap:5mm}.opts-row .ot{white-space:nowrap}' +
-'.opts li{display:flex;align-items:baseline;gap:1.5mm;min-width:0;break-inside:avoid}' +
+'.opts li{display:flex;align-items:baseline;gap:1.5mm;min-width:0}' +
 '.ol{flex:none;display:inline-flex;align-items:center;justify-content:center;width:3.7mm;height:3.7mm;border:.7pt solid var(--c);background:var(--t);color:var(--c);border-radius:50%;font-size:5.9pt;font-weight:800;line-height:1;position:relative;top:.1mm;letter-spacing:0}' +
 '.ot{min-width:0;line-height:1.38;color:#1a1a1a}' +
 
 /* passage */
-'.passage{margin:0 0 4.4mm;padding:2.6mm 3mm 2.4mm 3.4mm;border-left:2pt solid var(--c);background:var(--t);border-radius:0 1.6mm 1.6mm 0;break-inside:auto}' +
-'.passage header{display:flex;align-items:baseline;justify-content:space-between;gap:3mm;margin:0 0 1.6mm;break-after:avoid}' +
+'.passage{margin:0 0 4.4mm;padding:2.6mm 3mm 2.4mm 3.4mm;border-left:2pt solid var(--c);background:var(--t);border-radius:0 1.6mm 1.6mm 0}' +
+'.passage header{display:flex;align-items:baseline;justify-content:space-between;gap:3mm;margin:0 0 1.6mm}' +
 '.pk{font-size:6.2pt;letter-spacing:.17em;text-transform:uppercase;font-weight:800;color:var(--c)}' +
-'.pc{font-size:6.2pt;color:#555;letter-spacing:.06em;font-weight:500}' +
-'.pb{font:400 8.5pt/1.55 "Source Serif 4",Georgia,"Times New Roman",serif;white-space:pre-line;color:#1a1a1a;orphans:3;widows:3}' +
+'.pn{font-size:6.2pt;color:#555;letter-spacing:.06em;font-weight:500}' +
+'.pb{font:400 8.5pt/1.55 "Source Serif 4",Georgia,"Times New Roman",serif;white-space:pre-line;color:#1a1a1a}' +
 
 /* figures */
-'.fig{margin:1.8mm 0 0;break-inside:avoid}' +
+'.fig{margin:1.8mm 0 0}' +
 '.fig-in{width:100%}' +
 '.fig svg{display:block;width:100%;height:auto;max-height:62mm}' +
 '.fig-opt{margin:.6mm 0 0}' +
 '.fig-opt svg{max-height:22mm}' +
 
 /* answers */
-'.keyhead,.exhead{margin:0 0 2.6mm;font-size:6.6pt;letter-spacing:.18em;text-transform:uppercase;font-weight:800;color:var(--c);break-after:avoid}' +
-'.keygrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(15.5mm,1fr));gap:0;border-top:.6pt solid var(--c);border-left:.6pt solid var(--c);margin:0 0 7mm;border-radius:1mm 0 0 0}' +
-'.k{display:flex;align-items:center;justify-content:space-between;padding:1.5mm 2.2mm;border-right:.6pt solid var(--c);border-bottom:.6pt solid var(--c);break-inside:avoid}' +
+'.keyhead,.exhead{margin:0 0 2.6mm;font-size:6.6pt;letter-spacing:.18em;text-transform:uppercase;font-weight:800;color:var(--c)}' +
+'.keygrid{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:0;border-top:.6pt solid var(--c);border-left:.6pt solid var(--c);margin:0 0 7mm;border-radius:1mm 0 0 0}' +
+'.k{display:flex;align-items:center;justify-content:space-between;padding:1.5mm 2.2mm;border-right:.6pt solid var(--c);border-bottom:.6pt solid var(--c)}' +
 '.kn{font-size:7pt;color:#555;font-weight:500}' +
 '.kl{font-size:9pt;font-weight:800;letter-spacing:.02em;color:var(--c)}' +
-'.ex{margin:0 0 3.2mm;padding:0 0 3.2mm;border-bottom:.4pt solid #d5d8dd;break-inside:avoid;page-break-inside:avoid}' +
-'.ex:last-child{border-bottom:0}' +
+'.ex{margin:0 0 3.2mm;padding:0 0 3.2mm;border-bottom:.4pt solid #d5d8dd}' +
+'.pc .ex:last-child{border-bottom:0}' +
 '.exh{display:flex;align-items:baseline;gap:1.6mm;margin:0 0 .9mm}' +
 '.exn{font-weight:800;color:var(--c);min-width:6.2mm;text-align:right;font-variant-numeric:tabular-nums}' +
 '.exl{flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:3.9mm;height:3.9mm;padding:0 .8mm;background:var(--c);color:#fff;border-radius:1mm;font-size:6.2pt;font-weight:700;line-height:1;position:relative;top:.3mm}' +
 '.exa{font-weight:600;min-width:0}' +
 '.ext{margin-left:7.8mm;color:#2a2a2a;font-size:8.3pt;line-height:1.48;white-space:pre-line}' +
 '.fig-exp{margin-left:7.8mm}' +
-'.end{grid-column:1/-1;display:flex;flex-direction:column;align-items:center;gap:2.2mm;margin:7mm 0 1mm;font-size:6.2pt;letter-spacing:.3em;text-transform:uppercase;color:#555;font-weight:700;break-inside:avoid}' +
+'.end{grid-column:1/-1;display:flex;flex-direction:column;align-items:center;gap:2.2mm;margin:7mm 0 1mm;font-size:6.2pt;letter-spacing:.3em;text-transform:uppercase;color:#555;font-weight:700}' +
 '.end i{display:block;width:16mm;height:1.3mm;border-radius:1mm;background:var(--c)}' +
 
 /* KaTeX: keep it inline with the text and a touch smaller */
 '.katex{font-size:1.04em}' +
 '.katex-display{margin:1.2mm 0}' +
-'@media screen{body{background:#e9ebee;padding:8mm 0}.page-sheet{width:210mm;min-height:297mm;margin:0 auto;background:#fff;padding:23mm 13mm 17mm;box-shadow:0 2px 14px rgba(0,0,0,.15)}}';
+
+/* on screen the sheets sit on a grey desk; in print they are edge to edge */
+'@media screen{html{background:#e9ebee}body{padding:8mm 0}.sheet{margin:0 auto 8mm;box-shadow:0 2px 14px rgba(0,0,0,.15)}}' +
+'@media print{.sheet{margin:0;box-shadow:none}}';
   }
 
+  /* The document is written as a hidden "stage" (masthead, banners, and every question / passage / explanation
+     as a separate element). paginate() then builds the real sheets from it in the browser. */
   function buildHtml(model, opts) {
     opts = opts || {};
     var withAnswers = opts.answers !== false;
-    var total = 0, periods = [];
-    model.sections.forEach(function (s) { total += s.questions.length; if (!s.legacy) periods.push(s); });
+    var total = 0;
+    model.sections.forEach(function (s) { total += s.questions.length; });
 
     var when = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
-    var body = '<header class="mast"><div class="brand"><b>Vertex</b><span>' + esc(when) + '</span></div>' +
+    var head = (model.className || '').toUpperCase() + ' · ' + model.subject;
+    var stage = '<header class="mast"><div class="brand"><b>Vertex</b><span>' + esc(when) + '</span></div>' +
       '<h1>' + esc(model.subject) + '</h1>' +
       '<div class="sub">' + esc((model.className || '').toUpperCase()) +
         (model.sections.length > 1 ? '<i></i>' + total + ' questions in total' : '') + '</div>' +
@@ -270,25 +311,133 @@
     model.sections.forEach(function (sec, idx) {
       var pt = periodTitle(sec), n = sec.questions.length, last = idx === model.sections.length - 1;
       var qs = questionsBlock(sec.questions);
-      body += '<section class="sec' + (idx === 0 ? ' first' : '') + '" style="' + hueStyle(sec) + '">' +
+      stage += '<section class="s" data-kind="q" style="' + hueStyle(sec) + '">' +
         '<div class="banner"><h2>' + esc(pt.big) + ' <em>' + esc(pt.small) + '</em></h2><div class="bm">' + n + ' question' + (n === 1 ? '' : 's') + '</div></div>' +
-        '<div class="cols">' + ((last && !withAnswers) ? withEnd(qs) : qs) + '</div></section>';
+        '<div class="items">' + ((last && !withAnswers) ? withEnd(qs) : qs) + '</div></section>';
       if (withAnswers) {
         var a = answersBlock(sec.questions);
-        body += '<section class="sec" style="' + hueStyle(sec) + '">' +
+        stage += '<section class="s" data-kind="a" style="' + hueStyle(sec) + '">' +
           '<div class="banner"><h2>' + esc(pt.big) + ' <em>answers</em></h2><div class="bm">' + esc(sec.legacy ? 'General bank' : sec.session + ' session') + '</div></div>' +
-          '<div class="keyhead">Answer key</div><div class="keygrid">' + a.key + '</div>' +
-          '<div class="exhead">Explanations</div><div class="cols">' + (last ? withEnd(a.ex) : a.ex) + '</div></section>';
+          '<div class="keycells">' + a.key + '</div>' +
+          '<div class="items">' + (last ? withEnd(a.ex) : a.ex) + '</div></section>';
       }
     });
 
     var title = (model.className || '').toUpperCase() + ' ' + model.subject + ' questions';
     return '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>' + esc(title) + '</title>' +
-      '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<meta name="viewport" content="width=210mm">' +
       '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' +
       '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;1,8..60,400&display=swap">' +
       '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">' +
-      '<style>' + css(model) + '</style></head><body><div class="page-sheet">' + body + '</div></body></html>';
+      '<style>' + css() + '</style></head><body>' +
+      '<div id="stage" hidden data-head="' + esc(head) + '">' + stage + '</div><div id="pages"></div></body></html>';
+  }
+
+  /* ───────── page builder ─────────
+     Takes the hidden stage in document `d` and lays it out on fixed A4 sheets, two real columns per sheet.
+     Every question is measured where it will sit and moved to the next column (or sheet) when it does not
+     fit, so questions are never split, and nothing depends on the browser's multi-column or @page-margin
+     support (which phones lack). Returns the number of sheets. Call it after maths and fonts have loaded. */
+  var KEYS_PER_PAGE = 11 * 12;
+
+  function paginate(d) {
+    var stage = d.getElementById('stage'), host = d.getElementById('pages');
+    if (!stage || !host) throw new Error('Paper layout is missing.');
+    host.innerHTML = '';
+    var pages = [], page = null, ci = 0, curStyle = '', headText = stage.getAttribute('data-head') || '';
+
+    function mk(tag, cls) { var e = d.createElement(tag); if (cls) e.className = cls; return e; }
+    function startPage(topEls) {
+      var s = mk('div', 'sheet' + (pages.length ? '' : ' first'));
+      s.setAttribute('style', curStyle);
+      if (pages.length) {
+        var run = mk('div', 'run'), l = mk('span', 'rl'), r = mk('span', 'rr');
+        l.textContent = 'VERTEX'; r.textContent = headText; run.appendChild(l); run.appendChild(r); s.appendChild(run);
+      }
+      var body = mk('div', 'pbody'), top = mk('div', 'ptop'), cols = mk('div', 'pcols'), c1 = mk('div', 'pc'), c2 = mk('div', 'pc');
+      (topEls || []).forEach(function (e) { top.appendChild(e); });
+      cols.appendChild(c1); cols.appendChild(c2); body.appendChild(top); body.appendChild(cols); s.appendChild(body);
+      s.appendChild(mk('div', 'foot'));
+      host.appendChild(s);                                   // attached before measuring, so sizes are real
+      page = { el: s, cols: cols, pc: [c1, c2] }; pages.push(page); ci = 0;
+    }
+    function cur() { return page.pc[ci]; }
+    function advance() { ci++; if (ci > 1) startPage([]); }
+    function fits(pc) {
+      var last = pc.lastElementChild;
+      return !last || last.offsetTop + last.offsetHeight <= pc.clientHeight - 2;   // 2px safety against print rounding
+    }
+
+    // A passage taller than a whole column: keep what fits, carry the rest into a "continued" passage.
+    function splitPassage(col, el) {
+      col.appendChild(el);
+      var spans = el.querySelectorAll('.pb > .pp'), rest = [], i = spans.length;
+      while (!fits(col) && i > 1) { i--; rest.unshift(spans[i]); spans[i].parentNode.removeChild(spans[i]); }
+      if (!rest.length) return null;
+      var cont = el.cloneNode(true), pb = cont.querySelector('.pb'), pk = cont.querySelector('.pk'), c = cont.querySelector('.pn');
+      while (pb.firstChild) pb.removeChild(pb.firstChild);
+      rest.forEach(function (x) { pb.appendChild(x); });
+      if (pk && !/\(continued\)/.test(pk.textContent)) pk.textContent = pk.textContent + ' (continued)';
+      if (c) c.parentNode.removeChild(c);
+      return cont;
+    }
+
+    function placeUnit(els) {
+      for (var guard = 0; guard < 400; guard++) {
+        var col = cur(), had = col.children.length;
+        els.forEach(function (e) { col.appendChild(e); });
+        if (fits(col)) return;
+        els.forEach(function (e) { col.removeChild(e); });
+        if (had) { advance(); continue; }                    // column already has content: try the next one
+        // empty column and still too tall
+        if (els.length > 1) { placeUnit([els[0]]); placeUnit(els.slice(1)); return; }
+        if (els[0].classList.contains('passage')) {
+          var rest = splitPassage(col, els[0]);
+          if (rest) { advance(); placeUnit([rest]); }
+          return;
+        }
+        col.appendChild(els[0]); return;                     // oversize figure: keep (clipped) rather than loop
+      }
+    }
+
+    // a passage always travels with the first question that uses it
+    function flow(items) {
+      var i = 0;
+      while (i < items.length) {
+        var e = items[i];
+        if (e.classList.contains('passage') && items[i + 1]) { placeUnit([e, items[i + 1]]); i += 2; }
+        else { placeUnit([e]); i++; }
+      }
+    }
+
+    var mast = stage.querySelector('.mast');
+    Array.prototype.forEach.call(stage.querySelectorAll('section.s'), function (sec) {
+      curStyle = sec.getAttribute('style') || '';
+      var banner = sec.querySelector('.banner'), items = Array.prototype.slice.call(sec.querySelector('.items').children);
+      if (sec.getAttribute('data-kind') === 'q') {
+        startPage(!pages.length && mast ? [mast, banner] : [banner]);
+        flow(items);
+      } else {
+        var cells = Array.prototype.slice.call(sec.querySelector('.keycells').children);
+        var n = Math.max(1, Math.ceil(cells.length / KEYS_PER_PAGE));
+        for (var c = 0; c < n; c++) {
+          var tops = c === 0 ? [banner] : [], kh = mk('div', 'keyhead'), grid = mk('div', 'keygrid');
+          kh.textContent = c === 0 ? 'Answer key' : 'Answer key (continued)';
+          cells.slice(c * KEYS_PER_PAGE, (c + 1) * KEYS_PER_PAGE).forEach(function (k) { grid.appendChild(k); });
+          tops.push(kh, grid);
+          if (c === n - 1 && items.length) { var eh = mk('div', 'exhead'); eh.textContent = 'Explanations'; tops.push(eh); }
+          startPage(tops);
+        }
+        flow(items);
+      }
+    });
+
+    pages.forEach(function (p, i) {
+      p.el.lastChild.textContent = (i + 1) + ' / ' + pages.length;
+      if (p.pc[1].children.length) p.cols.className = 'pcols two';
+    });
+    stage.parentNode.removeChild(stage);
+    return pages.length;
   }
 
   /* ───────── Firestore ───────── */
@@ -364,7 +513,7 @@
 
   /* ───────── hand the page to the browser's print engine ───────── */
   function printHtml(html, fileTitle) {
-    return new Promise(function (resolve) {
+    return new Promise(function (resolve, reject) {
       var old = document.getElementById('vtx-qpdf-frame'); if (old) old.remove();
       var fr = document.createElement('iframe');
       fr.id = 'vtx-qpdf-frame';
@@ -398,8 +547,13 @@
             }
           }
           // 2) fonts settle (with a time limit so a slow network never blocks printing)
-          if (d.fonts && d.fonts.ready) await Promise.race([d.fonts.ready, new Promise(function (r) { setTimeout(r, 4000); })]);
+          var settle = function () { return d.fonts && d.fonts.ready ? Promise.race([d.fonts.ready, new Promise(function (r) { setTimeout(r, 4000); })]) : Promise.resolve(); };
+          await settle();
           await new Promise(function (r) { w.requestAnimationFrame(function () { setTimeout(r, 120); }); });
+          // 3) lay the paper out on A4 sheets, measured with the final fonts and maths
+          paginate(d);
+          await settle();
+          await new Promise(function (r) { w.requestAnimationFrame(function () { setTimeout(r, 150); }); });
 
           var prevTitle = document.title;
           document.title = fileTitle;                                   // becomes the suggested file name
@@ -408,7 +562,7 @@
           setTimeout(function () { document.title = prevTitle; finish(); }, 1500);
         } catch (err) {
           console.error('[QuestionPdf] print failed:', err);
-          fr.remove(); finish();
+          fr.remove(); done = true; reject(err);
         }
       };
       fr.srcdoc = html;
@@ -416,7 +570,7 @@
   }
 
   window.QuestionPdf = {
-    listSources: listSources, generate: generate, buildHtml: buildHtml,
+    listSources: listSources, generate: generate, buildHtml: buildHtml, paginate: paginate, _printHtml: printHtml,
     _rich: rich, LEGACY: LEGACY
   };
 })();

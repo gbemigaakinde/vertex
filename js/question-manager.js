@@ -600,7 +600,7 @@
         '<input type="checkbox" data-pdf="answers|1"' + (P.answers ? ' checked' : '') + ' /><span class="qmp-track" aria-hidden="true"></span></label>' +
       '<div class="qmp-foot"><div class="qmp-sum">' + sum + '</div>' +
         '<button class="qm-btn qm-primary" data-act="pdf"' + (P.busy || !st.total ? ' disabled' : '') + '>' + (P.busy ? 'Preparing…' : 'Download PDF') + '</button></div>' +
-      '<p class="qmp-hint">A print window opens. Choose <strong>Save as PDF</strong> as the destination and switch off “Headers and footers”.</p></div>';
+      '<p class="qmp-hint">A print window opens. Choose <strong>Save as PDF</strong> as the destination. The paper is laid out on A4 sheets with its own header and page numbers, so there is nothing to switch off. On a phone, use “Save as PDF” in the print screen.</p></div>';
   }
   function drawPdf() { var h = $('#qmPdfPanel'); if (h) h.innerHTML = pdfPanelHtml(); }
 
