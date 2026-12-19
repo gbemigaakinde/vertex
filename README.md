@@ -102,9 +102,6 @@ css/
   studyroom.css         Study Room styles
   voice-ui.css          Voice / speech UI styles
 
-data/
-  questions.js          Bundled question bank (window.questions) – also the fallback
-
 js/
   config.js             Firebase initialisation (only file that touches the config)
   state.js              Central AppState and AppConfig
@@ -152,7 +149,7 @@ Notes:
 
 ## The question bank
 
-`data/questions.js` assigns `window.questions`, organised **class → subject → array of questions**:
+The question bank lives only in Firestore. At runtime `js/question-loader.js` fills `window.questions`, organised **class → subject → array of questions**:
 
 ```js
 window.questions = {
@@ -223,7 +220,7 @@ Diagrams render in the exam question screen, the results review, and the Quiz Bl
 
 ## Loading questions from Firestore
 
-The bundled `data/questions.js` always loads and is the fallback. At login, `js/question-loader.js` also reads the `questionBank` collection and merges it over the bundled data.
+There is no bundled question file: Firestore is the only source. At login, `js/question-loader.js` reads the `questionBank` collection and builds `window.questions` from it. If the collection is empty or unreachable the app keeps running with no questions.
 
 **Collection `questionBank`** – one document per class and subject:
 
@@ -248,12 +245,6 @@ Document IDs are conventionally `<classKey>__<Subject_With_Underscores>`, e.g. `
 diagrams: JSON.stringify({ svg: "…", optSvg: [ null, ["<svg…>", "<svg…>"] ], expSvg: "…" })
 ```
 
-**Seeding** – while logged in as the teacher, run this in the browser console to copy the bundled bank into Firestore:
-
-```js
-QuestionLoader.seedFromBundled()
-```
-
 **Security rules** – students need read access and the teacher write access, for example:
 
 ```
@@ -270,7 +261,9 @@ Check the loader at any time with `QuestionLoader.status` (`source` is `"backend
 ### Managing questions from the teacher dashboard (Questions tab)
 Teachers can add, edit, reorder and delete questions, pick the correct answer, paste SVG diagrams, and bulk-import JSON, per class, subject, session (e.g. 2025/2026) and term (1-3). Documents are stored as `questionBank/<class>__<subject>__<2025-2026>__t<1-3>`. Students receive the questions of the **live period**, set with "Make live" (stored in `questionBank/_activePeriod`; if never set it follows the date: Sept-Dec Term 1, Jan-Apr Term 2, May-Aug Term 3). Older documents without a session/term remain as the fallback. Students can pick any session and term that has questions for their class on the exam screen; the teacher turns this on or off for all classes or per class in the Questions tab. Results store `questionSession` and `questionTerm`.
 
-**Editing / deleting a subject (per class):** under the Subject picker in the Questions tab, **Edit name** renames the selected subject for that class only (all its sessions and terms move with it) and **Delete subject** removes it for that class only (all saved sessions and terms). A subject that comes from the built-in `data/questions.js` is hidden for that class instead, via `questionBank/_activePeriod.hiddenSubjects`; typing its name under "+ New subject…" restores it.
+**Question paper PDF:** the Questions tab has a *Download question paper (PDF)* card. Pick a subject, one or more sessions and terms, and whether to include answers. `js/question-pdf.js` reads the questions from Firestore and opens the browser print window (choose *Save as PDF*). Pages are A4 in two columns; each term's answers and explanations follow its questions on their own pages. It prints in black ink with grey rules so colour and black-and-white printers match.
+
+**Editing / deleting a subject (per class):** under the Subject picker in the Questions tab, **Edit name** renames the selected subject for that class only (all its sessions and terms move with it) and **Delete subject** removes it for that class only (all saved sessions and terms). 
 
 On every exam (and in the games) the questions are shuffled and so are the options of each question; the correct answer and any option diagrams move with their option. Options stay in the typed order for True/False, "All of the above", "A and C" style options, lettered options and questions or explanations that refer to "Option B". A question can force this with `"noShuffle": true` (keep) or `false` (always shuffle), or with the "Option order" setting in the Questions tab. Firestore rules must let the teacher write to `questionBank` (including the `_activePeriod` document).
 
@@ -448,7 +441,7 @@ Do not commit `node_modules/`, `package.json` or `package-lock.json`; they are o
 
 ## Service worker and caching
 
-`sw.js` precaches the app shell (HTML, CSS, JS and `data/questions.js`) on install, caches CDN assets separately, and **bypasses** Firebase, Google APIs and the Worker so live data is never served from cache. Increasing `CACHE_VERSION` creates new caches and removes the old ones.
+`sw.js` precaches the app shell (HTML, CSS and JS) on install, caches CDN assets separately, and **bypasses** Firebase, Google APIs and the Worker so live data is never served from cache. Increasing `CACHE_VERSION` creates new caches and removes the old ones.
 
 `cache.addAll` is all-or-nothing: if any path in `coreAssets` returns 404, installation fails. When you rename or delete a file, update that list at the same time.
 
