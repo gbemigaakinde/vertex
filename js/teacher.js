@@ -1999,7 +1999,7 @@ async function editStudent(uid) {
   const existing = document.getElementById('teacherEditStudentModal');
   if (existing) existing.remove();
 
-  const classOptions = ['JSS1','JSS2','JSS3','SSS1','SSS2','SSS3','TUTORIAL']
+  const classOptions = ['JSS1','JSS2','JSS3','SSS1','SSS2','SSS3','UTME']
     .map(c => `<option value="${c}" ${studentData.class === c ? 'selected' : ''}>${c}</option>`)
     .join('');
 

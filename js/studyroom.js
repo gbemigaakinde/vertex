@@ -29,7 +29,7 @@
 
   const TERMS = ['First Term', 'Second Term', 'Third Term'];
 
-  const CLASS_OPTIONS = ['JSS1','JSS2','JSS3','SSS1','SSS2','SSS3','TUTORIAL'];
+  const CLASS_OPTIONS = ['JSS1','JSS2','JSS3','SSS1','SSS2','SSS3','UTME'];
 
   let _prefs               = _loadPrefs();
   let _currentLesson       = null;

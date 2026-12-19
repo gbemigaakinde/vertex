@@ -202,7 +202,7 @@
                     <option value="" disabled selected>Select class</option>
                     <option>JSS1</option><option>JSS2</option><option>JSS3</option>
                     <option>SSS1</option><option>SSS2</option><option>SSS3</option>
-                    <option>TUTORIAL</option>
+                    <option>UTME</option>
                   </select>
                 </div>
                 <div>
