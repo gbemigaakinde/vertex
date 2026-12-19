@@ -573,7 +573,7 @@
   function pdfPanelHtml() {
     var P = S.pdf, st = pdfState();
     var head = '<div class="qmp-head"><div class="qmp-title">Download question paper (PDF)</div>' +
-      '<div class="qm-muted">' + esc(S.cls.toUpperCase()) + ' · two columns per page, answers printed after each term’s questions.</div></div>';
+      '<div class="qm-muted">' + esc(S.cls.toUpperCase()) + ' · two columns per page, answers placed after each term’s questions.</div></div>';
     if (!st.subjects.length) {
       return '<div class="qm-card">' + head + '<p class="qm-muted" style="margin:0;">There are no saved questions for ' + esc(S.cls.toUpperCase() || 'this class') +
         ' yet. Add or import some and they can be downloaded here.</p></div>';
@@ -596,11 +596,11 @@
         st.subjects.map(function (n) { return '<option value="' + esc(n) + '"' + (n === P.subject ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select></div>' +
       '<div class="qmp-group"><span class="qmp-label">Sessions</span><div class="qmp-chips">' + ses + '</div></div>' +
       (trm ? '<div class="qmp-group"><span class="qmp-label">Terms</span><div class="qmp-chips">' + trm + '</div></div>' : '') +
-      '<label class="qmp-switch"><span><b>Include answers and explanations</b><span class="d">Printed on separate pages after each term’s questions</span></span>' +
+      '<label class="qmp-switch"><span><b>Include answers and explanations</b><span class="d">Placed on separate pages after each term’s questions</span></span>' +
         '<input type="checkbox" data-pdf="answers|1"' + (P.answers ? ' checked' : '') + ' /><span class="qmp-track" aria-hidden="true"></span></label>' +
       '<div class="qmp-foot"><div class="qmp-sum">' + sum + '</div>' +
         '<button class="qm-btn qm-primary" data-act="pdf"' + (P.busy || !st.total ? ' disabled' : '') + '>' + (P.busy ? 'Preparing…' : 'Download PDF') + '</button></div>' +
-      '<p class="qmp-hint">A print window opens. Choose <strong>Save as PDF</strong> as the destination. The paper is laid out on A4 sheets with its own header and page numbers, so there is nothing to switch off. On a phone, use “Save as PDF” in the print screen.</p></div>';
+      '<p class="qmp-hint">The PDF is created on this device and downloaded as a file. Large papers take a few seconds. You can print the downloaded file afterwards if you need paper copies.</p></div>';
   }
   function drawPdf() { var h = $('#qmPdfPanel'); if (h) h.innerHTML = pdfPanelHtml(); }
 
@@ -620,9 +620,15 @@
     if (!st.total) return;
     P.busy = true; drawPdf();
     try {
-      var r = await QuestionPdf.generate({ classKey: S.cls, subject: P.subject, answers: P.answers, periods: st.chosen });
+      var r = await QuestionPdf.generate({
+        classKey: S.cls, subject: P.subject, answers: P.answers, periods: st.chosen,
+        onProgress: function (i, n) {
+          var b = document.querySelector('#qmPdfPanel [data-act="pdf"]');
+          if (b) b.textContent = 'Page ' + i + ' of ' + n + '…';
+        }
+      });
       if (!r.ok) toast(r.reason || 'Could not prepare the PDF.', 'warning', 6000);
-      else toast('Ready: choose “Save as PDF” in the print window.', 'success', 6000);
+      else toast('PDF downloaded: ' + r.file, 'success', 6000);
     } catch (e) {
       toast('Could not prepare the PDF: ' + (e.message || e), 'error', 7000);
     } finally { P.busy = false; drawPdf(); }

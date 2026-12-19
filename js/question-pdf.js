@@ -1,31 +1,37 @@
 /* ============================================================
-   js/question-pdf.js — Printable question paper (PDF) for teachers / admins
+   js/question-pdf.js — Question paper PDF download for teachers / admins
 
    Builds a clean, two-column A4 document from the questions stored in
-   Firestore (collection "questionBank") and hands it to the browser's own
-   print engine, so the teacher chooses "Save as PDF" (or prints straight away).
-   Using the browser keeps every symbol, passage, KaTeX formula and SVG diagram
-   exactly as students see it, which a canvas/PDF library cannot do.
+   Firestore (collection "questionBank"), draws every A4 sheet in the browser,
+   and writes a real .pdf file that is downloaded straight away. The browser's
+   print dialog is never used, so the result is the same on a phone, a tablet
+   and a computer, and the file can be printed afterwards if needed.
 
-   Layout
-   ------
-   - A4 pages; every page is split into TWO columns so a sheet can be
-     folded / cut / photocopied economically. Sheets are built in code (see paginate) instead of relying on
-     CSS multi-column / @page margin boxes, which mobile browsers do not support.
-   - @page margin is 0, so the browser has no margin to print its own URL / date / page-number header and
-     footer in (phones cannot switch those off). The running header and "n / N" are drawn on the sheet.
+   How it works
+   ------------
+   - Sheets are laid out in code (see paginate) on fixed 210 x 297 mm pages,
+     two columns per page. Every question is measured where it will sit and
+     moved to the next column / sheet when it does not fit, so no question is
+     ever split.
+   - Each finished sheet is painted to a canvas by the browser's own renderer
+     (the sheet is wrapped in an SVG <foreignObject> with the fonts embedded), so
+     symbols, passages, KaTeX formulas and SVG diagrams look exactly as they do
+     in the exam screen. Browsers that refuse that route fall back to html2canvas
+     (vendored in /vendor). The pages are stored as JPEGs in a PDF that this file
+     writes itself (see buildPdf). No page size or margin of the device's print
+     engine is involved, and no browser header / footer can appear.
+   - The running header and the "n / N" page number are drawn on the sheet.
    - Selected sessions and terms are printed in order (oldest first). Each
      term starts on a new page, with its questions in two columns.
    - Answers + explanations for a term are printed AFTER that term's
      questions, on their own page(s), never directly under a question.
-   - Black ink + grey rules only (one very dark accent), so colour and
-     black-and-white printers give the same result.
+   - Black ink + grey rules, plus one dark accent colour per term.
 
    Public API
    ----------
      QuestionPdf.listSources(classKey)  -> Promise<[{ subject, session, term, key, count }]>
-     QuestionPdf.generate({ classKey, subject, periods:[{session,term}|{legacy:true}], answers:true })
-                                        -> Promise<{ ok, count, reason? }>  (opens the print dialog)
+     QuestionPdf.generate({ classKey, subject, periods:[{session,term}|{legacy:true}], answers:true, onProgress })
+                                        -> Promise<{ ok, count, pages, file, reason? }>  (downloads the PDF)
      QuestionPdf.buildHtml(model, opts) -> string   (pure; used by generate and by tests)
    ============================================================ */
 (function () {
@@ -197,25 +203,24 @@
   function css() {
     var F = 'Inter,"Helvetica Neue",Arial,"Segoe UI",sans-serif';
     return '' +
-/* margin 0 = there is no page margin for the browser to print its own header / footer URL, date and page
-   number into. This is the only way to hide them on phones, where the print dialog has no such switch.
-   Our own margins, running header and page numbers are drawn inside each .sheet instead. */
-'@page{size:A4;margin:0}' +
+/* Each .sheet is one A4 page that is painted to the PDF. Margins, the running header and the page
+   numbers are drawn inside the sheet. */
 '*{box-sizing:border-box}' +
 'html{-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
-'html,body{margin:0;padding:0}' +
-'body{color:#111;background:#fff;font:400 8.9pt/1.45 ' + F + ';font-feature-settings:"tnum" 1,"cv11" 1;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-wrap:break-word;hyphens:manual;-webkit-text-size-adjust:100%;text-size-adjust:100%}' +
+'html,body{margin:0;padding:0;background:#fff}' +
+'body,.cap{color:#111;background:#fff;font:400 8.9pt/1.45 ' + F + ';font-feature-settings:"tnum" 1,"cv11" 1;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-wrap:break-word;hyphens:manual;-webkit-text-size-adjust:100%;text-size-adjust:100%}' +
+'.cap{margin:0;padding:0;width:210mm}' +
 'p{margin:0}' +
 '[hidden]{display:none!important}' +
 
 /* one A4 sheet: fixed size, two real column boxes */
-'.sheet{position:relative;width:210mm;height:296.5mm;overflow:hidden;background:#fff;padding:23mm 13mm 17mm;break-after:page;page-break-after:always}' +
+'.sheet{position:relative;width:210mm;height:297mm;overflow:hidden;background:#fff;padding:23mm 13mm 17mm;break-after:page;page-break-after:always}' +
 '.sheet.first{padding-top:15mm}' +
 '.sheet:last-child{break-after:auto;page-break-after:auto}' +
 '.pbody{height:100%;display:flex;flex-direction:column}' +
 '.ptop{flex:none}' +
 '.pcols{flex:1 1 auto;min-height:0;position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr);column-gap:9mm}' +
-'.pcols.two::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:.4pt;background:#cfd3d8;transform:translateX(-50%)}' +
+'.vr{position:absolute;left:50%;top:0;bottom:0;width:.5pt;margin-left:-.25pt;background:#cfd3d8}' +
 '.pc{position:relative;min-height:0;overflow:hidden}' +
 '.run{position:absolute;left:13mm;right:13mm;top:11mm;height:7.4mm;display:flex;justify-content:space-between;align-items:flex-end;padding-bottom:2.4mm;border-bottom:.35pt solid #9aa0a8}' +
 '.rl{font:600 6.4pt/1 ' + F + ';letter-spacing:.24em;color:#111}' +
@@ -287,9 +292,8 @@
 '.katex{font-size:1.04em}' +
 '.katex-display{margin:1.2mm 0}' +
 
-/* on screen the sheets sit on a grey desk; in print they are edge to edge */
-'@media screen{html{background:#e9ebee}body{padding:8mm 0}.sheet{margin:0 auto 8mm;box-shadow:0 2px 14px rgba(0,0,0,.15)}}' +
-'@media print{.sheet{margin:0;box-shadow:none}}';
+/* sheets sit edge to edge; each one is captured on its own */
+'.sheet{margin:0}';
   }
 
   /* The document is written as a hidden "stage" (masthead, banners, and every question / passage / explanation
@@ -325,8 +329,7 @@
 
     var title = (model.className || '').toUpperCase() + ' ' + model.subject + ' questions';
     return '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>' + esc(title) + '</title>' +
-      '<meta name="viewport" content="width=210mm">' +
-      '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' +
+            '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' +
       '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;1,8..60,400&display=swap">' +
       '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">' +
       '<style>' + css() + '</style></head><body>' +
@@ -434,7 +437,7 @@
 
     pages.forEach(function (p, i) {
       p.el.lastChild.textContent = (i + 1) + ' / ' + pages.length;
-      if (p.pc[1].children.length) p.cols.className = 'pcols two';
+      if (p.pc[1].children.length) { p.cols.className = 'pcols two'; p.cols.appendChild(mk('i', 'vr')); }
     });
     stage.parentNode.removeChild(stage);
     return pages.length;
@@ -507,25 +510,227 @@
     var model = { className: classKey, subject: subject, sections: sections };
     var html = buildHtml(model, { answers: o.answers !== false });
     var count = sections.reduce(function (n, s) { return n + s.questions.length; }, 0);
-    await printHtml(html, (classKey.toUpperCase() + ' ' + subject + ' questions').replace(/[^\w .-]+/g, ''));
-    return { ok: true, count: count, sections: sections.length };
+    var title = (classKey.toUpperCase() + ' ' + subject + ' questions').replace(/[^\w .-]+/g, '').replace(/\s+/g, ' ').trim();
+    var res = await renderPdf(html, title, o.onProgress);
+    return { ok: true, count: count, sections: sections.length, pages: res.pages, file: res.file };
   }
 
-  /* ───────── hand the page to the browser's print engine ───────── */
-  function printHtml(html, fileTitle) {
+  /* ───────── PDF engine ───────── */
+  var PT_W = 595.28, PT_H = 841.89;              // A4 in PDF points
+  var h2cPromise = null;
+
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      var el = document.createElement('script');
+      el.src = src; el.async = true;
+      el.onload = function () { resolve(); };
+      el.onerror = function () { el.remove(); reject(new Error('Could not load ' + src)); };
+      document.head.appendChild(el);
+    });
+  }
+  // html2canvas is shipped with the app (vendor/); the CDN copy is only a fallback.
+  function loadHtml2Canvas() {
+    if (window.html2canvas) return Promise.resolve(window.html2canvas);
+    if (!h2cPromise) {
+      h2cPromise = loadScript('vendor/html2canvas.min.js')
+        .catch(function () { return loadScript('https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js'); })
+        .then(function () { if (!window.html2canvas) throw new Error('missing'); return window.html2canvas; })
+        .catch(function () { h2cPromise = null; throw new Error('The PDF engine could not be loaded. Check your connection and try again.'); });
+    }
+    return h2cPromise;
+  }
+
+  function canvasToJpeg(canvas, quality) {
+    return new Promise(function (resolve, reject) {
+      function fromDataUrl() {
+        try {
+          var b = atob(canvas.toDataURL('image/jpeg', quality).split(',')[1]), u = new Uint8Array(b.length);
+          for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+          resolve(u);
+        } catch (e) { reject(e); }
+      }
+      if (!canvas.toBlob) return fromDataUrl();
+      canvas.toBlob(function (blob) {
+        if (!blob) return fromDataUrl();
+        if (blob.arrayBuffer) blob.arrayBuffer().then(function (ab) { resolve(new Uint8Array(ab)); }, reject);
+        else { var fr = new FileReader(); fr.onload = function () { resolve(new Uint8Array(fr.result)); }; fr.onerror = reject; fr.readAsArrayBuffer(blob); }
+      }, 'image/jpeg', quality);
+    });
+  }
+
+  // Minimal PDF 1.4 writer: one A4 page per image (JPEG, DCTDecode), no external library.
+  // pages = [{ jpeg: Uint8Array, w: px, h: px }]
+  function buildPdf(pages, title) {
+    var enc = new TextEncoder(), chunks = [], offsets = [], size = 0;
+    function put(x) { var u = typeof x === 'string' ? enc.encode(x) : x; chunks.push(u); size += u.length; }
+    function begin(n) { offsets[n] = size; put(n + ' 0 obj\n'); }
+    function hex16(str) {
+      var h = 'FEFF';
+      for (var i = 0; i < str.length; i++) { var c = str.charCodeAt(i).toString(16).toUpperCase(); h += ('0000' + c).slice(-4); }
+      return '<' + h + '>';
+    }
+    function num(n) { return (Math.round(n * 100) / 100).toString(); }
+
+    var N = pages.length, kids = [];
+    for (var i = 0; i < N; i++) kids.push((4 + i * 3) + ' 0 R');
+    var last = 3 + N * 3;
+
+    put('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+    begin(1); put('<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+    begin(2); put('<< /Type /Pages /Kids [' + kids.join(' ') + '] /Count ' + N + ' >>\nendobj\n');
+    begin(3); put('<< /Title ' + hex16(title) + ' /Producer ' + hex16('Vertex Tutorial Centre') + ' >>\nendobj\n');
+
+    pages.forEach(function (pg, i) {
+      var po = 4 + i * 3, co = po + 1, io = po + 2;
+      var sc = Math.min(PT_W / pg.w, PT_H / pg.h), dw = pg.w * sc, dh = pg.h * sc;
+      var x = (PT_W - dw) / 2, y = PT_H - dh;                 // centred across, flush with the top
+      var content = 'q ' + num(dw) + ' 0 0 ' + num(dh) + ' ' + num(x) + ' ' + num(y) + ' cm /Im0 Do Q\n';
+      begin(po);
+      put('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + PT_W + ' ' + PT_H + '] /Resources << /XObject << /Im0 ' + io + ' 0 R >> >> /Contents ' + co + ' 0 R >>\nendobj\n');
+      begin(co); put('<< /Length ' + content.length + ' >>\nstream\n' + content + 'endstream\nendobj\n');
+      begin(io);
+      put('<< /Type /XObject /Subtype /Image /Width ' + pg.w + ' /Height ' + pg.h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + pg.jpeg.length + ' >>\nstream\n');
+      put(pg.jpeg); put('\nendstream\nendobj\n');
+    });
+
+    var xref = size;
+    put('xref\n0 ' + (last + 1) + '\n0000000000 65535 f \n');
+    for (var k = 1; k <= last; k++) put(('0000000000' + offsets[k]).slice(-10) + ' 00000 n \n');
+    put('trailer\n<< /Size ' + (last + 1) + ' /Root 1 0 R /Info 3 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
+
+    var out = new Uint8Array(size), pos = 0;
+    chunks.forEach(function (c) { out.set(c, pos); pos += c.length; });
+    return out;
+  }
+
+  function saveFile(bytes, name) {
+    var blob = new Blob([bytes], { type: 'application/pdf' });
+    if (window.navigator && navigator.msSaveOrOpenBlob) { navigator.msSaveOrOpenBlob(blob, name); return; }
+    var url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = name; a.rel = 'noopener'; a.style.display = 'none';
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { a.remove(); URL.revokeObjectURL(url); }, 60000);
+  }
+
+  /* ───────── capturing a sheet ─────────
+     Primary: the browser draws the sheet itself. The sheet is serialised into an SVG <foreignObject> together
+     with the page's CSS and only the font files the paper really uses (as data: URIs, because an SVG image
+     cannot load anything from outside), and that SVG is drawn onto a canvas. Maths, spacing and kerning are
+     exactly what the browser shows on screen.
+     Fallback: html2canvas, for browsers that refuse the first route. */
+  function b64(buf) {
+    var u = new Uint8Array(buf), out = '', step = 0x8000;
+    for (var i = 0; i < u.length; i += step) out += String.fromCharCode.apply(null, u.subarray(i, i + step));
+    return btoa(out);
+  }
+  // The service worker keeps CDN stylesheets as opaque (no-cors) copies that JavaScript cannot read, so the
+  // address gets a harmless extra parameter to make it fetch a readable copy.
+  function fetchText(url) { return fetch(url + (url.indexOf('?') < 0 ? '?' : '&') + 'vtxpdf=1', { mode: 'cors', credentials: 'omit' }).then(function (r) { if (!r.ok) throw new Error(url + ' ' + r.status); return r.text(); }); }
+  function fetchDataUri(url, cache) {
+    if (!cache[url]) {
+      cache[url] = fetch(url, { mode: 'cors', credentials: 'omit' }).then(function (r) { if (!r.ok) throw new Error(url + ' ' + r.status); return r.arrayBuffer(); })
+        .then(function (buf) { return 'data:' + (/\.woff2(\?|$)/.test(url) ? 'font/woff2' : /\.woff(\?|$)/.test(url) ? 'font/woff' : 'font/ttf') + ';base64,' + b64(buf); });
+    }
+    return cache[url];
+  }
+  function inRange(range, used) {
+    if (!range) return true;
+    return range.split(',').some(function (part) {
+      var m = part.trim().replace(/^U\+/i, '').split('-'), lo, hi;
+      if (m[0].indexOf('?') >= 0) { lo = parseInt(m[0].replace(/\?/g, '0'), 16); hi = parseInt(m[0].replace(/\?/g, 'F'), 16); }
+      else { lo = parseInt(m[0], 16); hi = m[1] ? parseInt(m[1], 16) : lo; }
+      return used.some(function (c) { return c >= lo && c <= hi; });
+    });
+  }
+  function norm(x) { return String(x || '').replace(/["']/g, '').trim().toLowerCase(); }
+
+  // CSS the capture needs: the page's own rules, the KaTeX rules, and @font-face rules (with data: URIs)
+  // for the faces that the paper actually used.
+  async function buildCaptureCss(d) {
+    var used = {}, text = d.body.textContent || '';
+    for (var i = 0; i < text.length; i++) used[text.charCodeAt(i)] = 1;
+    var codes = Object.keys(used).map(Number);
+    var loaded = {};
+    if (d.fonts && d.fonts.forEach) d.fonts.forEach(function (f) { if (f.status === 'loaded') loaded[norm(f.family) + '|' + norm(f.weight) + '|' + norm(f.style)] = 1; });
+
+    var links = Array.prototype.slice.call(d.querySelectorAll('link[rel="stylesheet"]')), plain = '', faces = [], cache = {};
+    var sheets = await Promise.all(links.map(function (l) { return fetchText(l.href).then(function (t) { return { t: t, base: l.href }; }, function () { return null; }); }));
+    if (sheets.some(function (sh) { return !sh; })) throw new Error('The paper styles could not be read.');   // falls back to html2canvas
+    sheets.forEach(function (sh) {
+      plain += sh.t.replace(/@font-face\s*\{[^}]*\}/g, '');
+      (sh.t.match(/@font-face\s*\{[^}]*\}/g) || []).forEach(function (blk) {
+        function g(re) { var m = blk.match(re); return m ? m[1].trim() : ''; }
+        var fam = g(/font-family\s*:\s*([^;]+)/), wt = g(/font-weight\s*:\s*([^;]+)/) || '400', st = g(/font-style\s*:\s*([^;]+)/) || 'normal', ur = g(/unicode-range\s*:\s*([^;]+)/);
+        var srcM = blk.match(/url\(\s*["']?([^)"']+)["']?\s*\)\s*format\(\s*["']?woff2["']?\s*\)/) || blk.match(/url\(\s*["']?([^)"']+)["']?\s*\)/);
+        if (!fam || !srcM) return;
+        var key = norm(fam) + '|' + norm(wt) + '|' + norm(st);
+        if (!loaded[key] || !inRange(ur, codes)) return;
+        var url; try { url = new URL(srcM[1], sh.base).href; } catch (e) { return; }
+        faces.push({ fam: fam, wt: wt, st: st, ur: ur, url: url });
+      });
+    });
+    var fontCss = '';
+    var datas = await Promise.all(faces.map(function (f) { return fetchDataUri(f.url, cache).then(function (u) { return u; }, function () { return ''; }); }));
+    faces.forEach(function (f, i) {
+      if (!datas[i]) return;
+      fontCss += '@font-face{font-family:' + f.fam + ';font-weight:' + f.wt + ';font-style:' + f.st + ';' + (f.ur ? 'unicode-range:' + f.ur + ';' : '') +
+        'src:url(' + datas[i] + ') format("' + (/font\/woff2/.test(datas[i]) ? 'woff2' : /font\/woff;/.test(datas[i]) ? 'woff' : 'truetype') + '")}';
+    });
+    var own = ''; Array.prototype.forEach.call(d.querySelectorAll('style'), function (st) { own += st.textContent + '\n'; });
+    return plain + '\n' + fontCss + '\n' + own;
+  }
+
+  function xmlSafe(str) { return str.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, ''); }
+
+  async function captureNative(d, sheet, css, scale) {
+    var r = sheet.getBoundingClientRect(), W = Math.round(r.width * 100) / 100, H = Math.round(r.height * 100) / 100;
+    var xml = xmlSafe(new XMLSerializer().serializeToString(sheet.cloneNode(true)));
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' +
+      '<foreignObject x="0" y="0" width="' + W + '" height="' + H + '"><div xmlns="http://www.w3.org/1999/xhtml" class="cap">' +
+      '<style><![CDATA[' + css.replace(/\]\]>/g, ']] >') + ']]></style>' + xml + '</div></foreignObject></svg>';
+    var img = new Image();
+    await new Promise(function (res, rej) {
+      img.onload = function () { res(); };
+      img.onerror = function () { rej(new Error('The sheet could not be drawn.')); };
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    });
+    if (img.decode) { try { await img.decode(); } catch (e) {} }
+    var canvas = document.createElement('canvas');
+    canvas.width = Math.round(W * scale); canvas.height = Math.round(H * scale);
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    // reading the pixels throws if the browser treats the drawing as cross-origin (e.g. some Safari versions)
+    ctx.getImageData(0, 0, 1, 1);
+    return canvas;
+  }
+
+  async function captureFallback(d, sheet, scale) {
+    var h2c = await loadHtml2Canvas();
+    return h2c(sheet, {
+      scale: scale, backgroundColor: '#ffffff', logging: false, useCORS: true, allowTaint: false,
+      scrollX: 0, scrollY: 0, windowWidth: d.documentElement.clientWidth, windowHeight: d.documentElement.clientHeight,
+      ignoreElements: function (el) { return el !== sheet && el.classList && el.classList.contains('sheet'); }
+    });
+  }
+
+  function pause(w, ms) { return new Promise(function (r) { w.requestAnimationFrame(function () { setTimeout(r, ms); }); }); }
+
+  /* Lays the paper out in a hidden frame, paints every sheet, and downloads the PDF. */
+  function renderPdf(html, fileTitle, onProgress) {
     return new Promise(function (resolve, reject) {
       var old = document.getElementById('vtx-qpdf-frame'); if (old) old.remove();
       var fr = document.createElement('iframe');
       fr.id = 'vtx-qpdf-frame';
       fr.setAttribute('aria-hidden', 'true');
-      fr.style.cssText = 'position:fixed;left:-10000px;top:0;width:210mm;height:297mm;border:0;visibility:hidden;';
+      fr.style.cssText = 'position:fixed;left:-10000px;top:0;width:210mm;height:297mm;border:0;visibility:hidden;pointer-events:none;';
       document.body.appendChild(fr);
-      var done = false;
-      function finish() { if (done) return; done = true; resolve(); }
+      function fail(err) { try { fr.remove(); } catch (e) {} console.error('[QuestionPdf] failed:', err); reject(err); }
+
       fr.onload = async function () {
         var w = fr.contentWindow, d = fr.contentDocument;
         try {
-          // 1) maths: KaTeX is already on the page (index.html); load it into the print frame
+          // 1) maths: load KaTeX into the frame and typeset every $…$ formula
           if (/\$|\\\(|\\\[/.test(d.body.textContent)) {
             await new Promise(function (r) {
               var a = d.createElement('script'); a.src = 'https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js';
@@ -534,7 +739,7 @@
                 b.onload = r; b.onerror = r; d.head.appendChild(b);
               };
               a.onerror = r; d.head.appendChild(a);
-              setTimeout(r, 6000);
+              setTimeout(r, 8000);
             });
             if (w.renderMathInElement) {
               try {
@@ -546,31 +751,57 @@
               } catch (e) { console.warn('[QuestionPdf] maths render:', e); }
             }
           }
-          // 2) fonts settle (with a time limit so a slow network never blocks printing)
-          var settle = function () { return d.fonts && d.fonts.ready ? Promise.race([d.fonts.ready, new Promise(function (r) { setTimeout(r, 4000); })]) : Promise.resolve(); };
-          await settle();
-          await new Promise(function (r) { w.requestAnimationFrame(function () { setTimeout(r, 120); }); });
-          // 3) lay the paper out on A4 sheets, measured with the final fonts and maths
-          paginate(d);
-          await settle();
-          await new Promise(function (r) { w.requestAnimationFrame(function () { setTimeout(r, 150); }); });
 
-          var prevTitle = document.title;
-          document.title = fileTitle;                                   // becomes the suggested file name
-          w.addEventListener('afterprint', function () { document.title = prevTitle; setTimeout(function () { fr.remove(); }, 500); finish(); });
-          w.focus(); w.print();
-          setTimeout(function () { document.title = prevTitle; finish(); }, 1500);
-        } catch (err) {
-          console.error('[QuestionPdf] print failed:', err);
-          fr.remove(); done = true; reject(err);
-        }
+          // 2) fonts (text and KaTeX) must be ready before anything is measured or painted
+          var settle = function () { return d.fonts && d.fonts.ready ? Promise.race([d.fonts.ready, new Promise(function (r) { setTimeout(r, 6000); })]) : Promise.resolve(); };
+          await settle();
+          if (d.fonts && d.fonts.load) {
+            try {
+              await Promise.race([Promise.all([
+                d.fonts.load('400 10px KaTeX_Main'), d.fonts.load('italic 400 10px KaTeX_Math'), d.fonts.load('400 10px KaTeX_Size1'),
+                d.fonts.load('400 10px Inter'), d.fonts.load('800 10px Inter'), d.fonts.load('400 10px "Source Serif 4"')
+              ]), new Promise(function (r) { setTimeout(r, 4000); })]);
+            } catch (e) {}
+          }
+          await pause(w, 150);
+
+          // 3) lay the paper out on A4 sheets, measured with the final fonts and maths
+          var count = paginate(d);
+          await settle();
+          await pause(w, 200);
+
+          // 4) paint each sheet and collect it as a PDF page
+          var sheets = Array.prototype.slice.call(d.querySelectorAll('.sheet')), pages = [];
+          var scale = sheets.length > 40 ? 1.7 : (sheets.length > 24 ? 2 : 2.25);
+          var css = null, native = true;
+          try { css = await buildCaptureCss(d); } catch (e) { console.warn('[QuestionPdf] fonts:', e); native = false; }
+          for (var i = 0; i < sheets.length; i++) {
+            if (onProgress) { try { onProgress(i + 1, sheets.length); } catch (e) {} }
+            var canvas = null;
+            if (native) {
+              try { canvas = await captureNative(d, sheets[i], css, scale); }
+              catch (e) { console.warn('[QuestionPdf] native capture unavailable, using fallback:', e); native = false; }
+            }
+            if (!canvas) canvas = await captureFallback(d, sheets[i], scale);
+            var jpeg = await canvasToJpeg(canvas, 0.9);
+            pages.push({ jpeg: jpeg, w: canvas.width, h: canvas.height });
+            canvas.width = canvas.height = 0;                    // free the memory before the next sheet
+            await pause(w, 0);
+          }
+
+          var bytes = buildPdf(pages, fileTitle);
+          var file = fileTitle + '.pdf';
+          fr.remove();
+          saveFile(bytes, file);
+          resolve({ pages: count, file: file });
+        } catch (err) { fail(err); }
       };
       fr.srcdoc = html;
     });
   }
 
   window.QuestionPdf = {
-    listSources: listSources, generate: generate, buildHtml: buildHtml, paginate: paginate, _printHtml: printHtml,
+    listSources: listSources, generate: generate, buildHtml: buildHtml, paginate: paginate, _buildPdf: buildPdf,
     _rich: rich, LEGACY: LEGACY
   };
 })();
