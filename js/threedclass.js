@@ -3,7 +3,7 @@
    ============================================================
    Routing:
      openForStudent() → renderHub() → [subject card click] →
-       ThreeDLive.open()      (Live Class with Master Timothy AI)
+       LiveClass.open()       (Live Class: animated video lessons)
        ThreeDPeriodic.open()  (Chemistry)
        ThreeDCell.open()      (Biology)
        ThreeDPhysics.open()   (Physics)
@@ -19,16 +19,17 @@
     {
       id:          'live',
       title:       'Live Class',
-      subtitle:    'Talk to Master Timothy AI',
-      description: 'A real-time voice class. Ask questions out loud, watch Master Timothy build 3D models and write on the whiteboard as he teaches, and interrupt any time.',
+      subtitle:    'Animated Video Lessons',
+      cta:         'Watch the lessons',
+      description: 'Cartoon lessons that play like a video. Master Timothy, Ada and Tobi explain each topic with animation, voices, captions and quick quizzes.',
       icon:        '<i class="ph ph-chalkboard-teacher"></i>',
       color:       'var(--accent)',
       colorBg:     'var(--accent-subtle)',
       colorBorder: 'var(--accent-border)',
       available:   true,
       launch:      () => {
-        if (window.ThreeDLive) {
-          ThreeDLive.open(_backToHub);
+        if (window.LiveClass) {
+          LiveClass.open(_backToHub);
         } else {
           UI.toast('Live Class module not loaded. Please refresh.', 'error');
         }
@@ -175,7 +176,7 @@
 
         <p style="text-align:center;font-size:var(--text-xs);color:var(--text-4);
                   margin-top:var(--sp-8);padding-bottom:var(--sp-4);">
-          More subjects coming soon. Chemistry, Biology and Physics work offline once loaded; Live Class needs an internet connection.
+          More subjects coming soon. Modules work offline once loaded. For Live Class voices offline, save them from inside a lesson.
         </p>
 
       </div>`);
@@ -211,7 +212,7 @@
 
           <div style="display:flex;align-items:center;gap:.375rem;">
             <span style="font-size:var(--text-xs);font-weight:600;color:${subj.color};">
-              Open 3D Module →
+              ${_esc(subj.cta || 'Open 3D Module')} →
             </span>
           </div>
         </div>`;

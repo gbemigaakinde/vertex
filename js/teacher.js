@@ -6805,6 +6805,7 @@ async function exportResultPDF(resultId) {
     dm_open:             { icon: 'ph-envelope',        label: 'Opened Messages',     color: 'var(--accent)'  },
     studyroom_open:      { icon: 'ph-book-open',       label: 'Opened Study Room',   color: 'var(--info)'    },
     threedclass_open:    { icon: 'ph-cube',            label: 'Opened 3D Class',     color: 'var(--accent)'  },
+    liveclass_done:      { icon: 'ph-film-slate',      label: 'Finished Live Class', color: 'var(--success)' },
     general_studies_open:{ icon: 'ph-book-bookmark',   label: 'Opened Gen. Studies', color: '#7c3aed'         },
     game_lobby_open:     { icon: 'ph-game-controller', label: 'Opened Games',        color: 'var(--accent)'  },
     ai_tutor_open:       { icon: 'ph-robot',           label: 'Opened AI Tutor',     color: 'var(--accent)'  },
