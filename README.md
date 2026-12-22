@@ -34,7 +34,7 @@ There is **no build step**. The front end is plain HTML, CSS and vanilla JavaScr
 - **AI help** – explain a question, ask a tutor, ask about a topic, or upload an image for an explanation (daily limits apply to image requests).
 - **Games** – Quiz Blitz, True or False Blitz, Speed Math, Word Scramble, Perfect Run, Challenge a Classmate, Word Scrabble and Chess, with XP and a leaderboard.
 - **Study Room** – a lesson browser and reader for teacher-published Markdown lessons, with reader preferences (e.g. font size).
-- **3D Class** – interactive 3D Chemistry (periodic table), Biology (cells and systems) and Physics modules, plus **Live Class**: a real-time voice class where Master Timothy AI teaches out loud while building 3D models and writing on a whiteboard.
+- **3D Class** – interactive 3D Chemistry (periodic table), Biology (cells and systems) and Physics modules, plus **Live Class**: animated cartoon video lessons with voices, captions and quizzes.
 - **Tasks and timetable** – teacher-assigned tasks and a weekly class timetable shown on the home screen.
 - **Chat** – public discussion chat, direct messages with online presence, group chats, voice notes, and in-app message notifications.
 - **Push notifications** – Web Push reminders (exam tomorrow, keep your streak, complete today's session) and teacher announcements.
@@ -116,7 +116,7 @@ js/
   session-reminders.js  Spoken nudges while a student is active
   tasks.js              Tasks and scheduling
   studyroom.js          Lesson browser and reader
-  threedclass*.js       3D Class hub, the Chemistry / Biology / Physics modules and Live Class (threedclass-live.js)
+  threedclass*.js       3D Class hub, the Chemistry / Biology / Physics modules (Live Class lives in js/liveclass/)
   chat.js, dm.js, groupchat.js, voice-notes.js, msgnotif.js   Messaging
   notifications.js, teacher-push.js    Web Push (student and teacher sides)
   storage.js            File storage client (Backblaze B2 via the Worker)
@@ -351,44 +351,21 @@ Exam.renderSubjectSelection()
      → [Back in hub] → ThreeDClass._close() → Exam.renderSubjectSelection()
 ```
 
-### Live Class (`threedclass-live.js`)
+### Live Class (`js/liveclass/`)
 
-A real-time class with Master Timothy AI. The student talks (browser speech recognition) or types; Master Timothy answers out loud (the existing `SpeechEngine` Nigerian TTS) while a 3D stage and a whiteboard are driven live.
+Pre-built animated lessons that play like a video. Every picture is drawn by code on a canvas, so there are no video or image files and no AI is needed.
 
-How it works:
-- The client calls `POST /live` on the Worker. The Worker streams the model's answer (Groq, with Workers AI as a non-streamed fallback) as **newline-delimited JSON**, one object per line:
-  - `{"say":"..."}` is spoken aloud and shown as a caption.
-  - `{"do":"add|set|move|spin|orbit|focus|camera|remove|clear|group|preset|board", ...}` changes the stage or whiteboard.
-- Lines are played strictly in order, so visuals and narration stay in sync, and playback starts as soon as the first line arrives.
-- Commands are validated and clamped on the client; the model can never run code. Whiteboard graphs use a built-in safe expression parser (no `eval`); equations use KaTeX if it has loaded.
-- Built-in animated presets: `solar_system`, `atom`, `water_molecule`, `co2_molecule`, `methane_molecule`, `wave`, `projectile`, `pendulum`.
-- The student can interrupt with the mic, by typing, or by tapping an object on the stage (the tap is sent to the teacher as an event). **Hands-free** mode re-opens the mic after each answer (headphones recommended to avoid echo).
-- Limits: 150 live turns per student per day (KV key `live:{id}:{date}` in `VTX_RATE_LIMITS`). Change `LIVE_DAILY_LIMIT` in `worker.js`.
-- Deploy: `npx wrangler deploy` (the Worker changed), then deploy the front end. No new secrets or bindings are needed.
+| File | What it holds |
+|---|---|
+| `art.js` | Drawing kit: cartoon characters, backgrounds, shapes |
+| `lesson-*.js` | One lesson each: scenes, spoken lines, quizzes, recap |
+| `player.js` | Lesson list, video player, voices, quizzes, progress |
 
-To add another subject, add an entry to the `SUBJECTS` list in `threedclass.js` with `available: true` and a `launch` function pointing at the new module.
+Voices come from the Worker's `POST /tts` route (Nigerian English). If it cannot be reached the device voice is used, and if there is none the captions carry the lesson. "Save voices for offline use" stores a lesson's audio in the `liveclass-voice-v1` cache. Progress is saved on the device.
 
-Mobile performance choices: touch inertia uses `requestAnimationFrame` with velocity decay (not `setTimeout`), pinch zoom is handled natively in `touchmove`, and the periodic table uses absolute positioning so rotation causes no layout recalculation.
+**Adding a lesson:** copy a `lesson-*.js` file, give it a new `id` and `order`, then add it to `index.html` and to `CORE_ASSETS` in `sw.js`, and bump `CACHE_VERSION`.
 
 ---
-
-### Exam History
-
-Students can review every exam they took, exactly as saved at submission (answers, correct answers, explanations, passages, diagrams, maths).
-
-- Off for everyone by default. Teacher > **Exam History** turns it on for everyone, selected classes, or individual students. Settings live in `appSettings/examHistory`.
-- Results now store diagrams (`svg`, `expSvg`, `optSvg`) and `snapshotVersion: 2`, in both the browser submit and the Worker auto-submit. Older results show a note that some diagrams may be missing.
-- Needs the `appSettings` Firestore rule (read: signed in, write: admin). To stop students reading results by other routes, tighten the `results` read rule as described in the release notes.
-
-### AI Skills (Master Timothy AI)
-
-Skills give Master Timothy AI specialist knowledge. The first skill is **The Lekki Headmaster** (UTME novel): chapters, characters, themes, devices and exam help.
-
-- A skill is added to the tutor's prompt only when the student's latest message is about the skill's topic (strict keyword rules in `worker-skills.js`, with short follow-ups allowed right after an on-topic exchange) and the student's class is allowed.
-- Teachers choose the classes in **Teacher > AI Skills** (`js/skills-manager.js`). Settings are stored in `aiSkills/config` and read by the Worker, so a student cannot switch a skill on from the browser. Until a teacher saves a setting, the novel skill is on for SSS 3 only.
-- Firestore rules: the teacher must be able to read and write `aiSkills/config`. Students need no access.
-- New skills: add one entry to `SKILLS` in `worker-skills.js` and one to `SKILLS` in `js/skills-manager.js`.
-- Deploy: `npx wrangler deploy` (the Worker changed), then deploy the front end. No new secrets or bindings are needed.
 
 ## Deployment
 

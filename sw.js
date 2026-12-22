@@ -4,7 +4,7 @@
 
 'use strict';
 
-const CACHE_VERSION = 'v1.24.19';
+const CACHE_VERSION = 'v1.25.0';
 const STATIC_CACHE  = `static-${CACHE_VERSION}`;
 const CDN_CACHE     = `cdn-${CACHE_VERSION}`;
 
@@ -35,13 +35,15 @@ const CDN_ORIGINS = [
 /* ─────────────────────────────────────────────────────────── */
 const CORE_ASSETS = [
   '/', '/index.html', '/offline.html', '/manifest.json',
-  '/css/main.css', '/css/tailwind.css', '/css/voice-ui.css', '/css/studyroom.css', '/css/echogrid.css', '/css/chess.css',
+  '/css/main.css', '/css/tailwind.css', '/css/voice-ui.css', '/css/studyroom.css', '/css/echogrid.css', '/css/chess.css', '/css/liveclass.css',
   '/news-ticker.css', '/news-ticker.js',
   '/js/config.js', '/js/state.js', '/js/svg-diagram.js', '/js/question-loader.js',
   '/js/ui.js', '/js/auth.js', '/js/chat.js', '/js/receipts.js', '/js/dm.js', '/js/groupchat.js', '/js/tasks.js',
   '/js/studyroom-md.js', '/js/studyroom.js',
   '/js/threedclass.js', '/js/threedclass-periodic.js', '/js/threedclass-biology.js',
-  '/js/threedclass-physics.js', '/js/threedclass-live.js',
+  '/js/threedclass-physics.js',
+  '/js/liveclass/art.js', '/js/liveclass/lesson-photosynthesis.js', '/js/liveclass/lesson-matter.js',
+  '/js/liveclass/lesson-forces.js', '/js/liveclass/lesson-fractions.js', '/js/liveclass/player.js',
   '/js/student-sync.js', '/js/teacher-push.js', '/js/storage.js', '/viewer.js',
   '/js/filemanager.js', '/js/question-manager.js', '/js/question-pdf.js', '/vendor/html2canvas.min.js', '/js/skills-manager.js', '/js/exam-history.js', '/js/teacher.js', '/js/speech.js',
   '/js/activitylog.js', '/js/exam.js', '/js/proctor.js', '/js/notifications.js', '/js/avatar.js',
@@ -111,7 +113,7 @@ self.addEventListener('install', event => {
 /* ACTIVATE                                                   */
 /* ─────────────────────────────────────────────────────────── */
 self.addEventListener('activate', event => {
-  const validCaches = [STATIC_CACHE, CDN_CACHE, 'vtx-meta', 'avatar-v3'];
+  const validCaches = [STATIC_CACHE, CDN_CACHE, 'vtx-meta', 'avatar-v3', 'liveclass-voice-v1'];
 
   event.waitUntil(
     caches.keys()
