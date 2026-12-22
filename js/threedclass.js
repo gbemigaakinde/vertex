@@ -104,6 +104,18 @@
   ];
 
   /* ══════════════════════════════════════════════════
+     START EVERY NEW SCREEN AT THE TOP
+     Swapping the page content does not move the scroll position, so a
+     student who scrolled down the dashboard would land mid-page.
+     The app's CSS sets "smooth" scrolling, so we ask for an "instant" jump.
+  ══════════════════════════════════════════════════ */
+
+  function _toTop() {
+    try { window.scrollTo({ top: 0, left: 0, behavior: 'instant' }); }
+    catch (e) { window.scrollTo(0, 0); }      // very old browsers
+  }
+
+  /* ══════════════════════════════════════════════════
      OPEN FOR STUDENT
   ══════════════════════════════════════════════════ */
 
@@ -120,6 +132,7 @@
     _activeModule = null;
     const app = document.getElementById('app');
     if (app) { app.classList.remove('exam-active'); app.style.padding = ''; }
+    _toTop();
     if (window.Exam && typeof Exam.renderSubjectSelection === 'function') {
       Exam.renderSubjectSelection();
     }
@@ -180,6 +193,7 @@
         </p>
 
       </div>`);
+    _toTop();
   }
 
   function _buildSubjectCard(subj) {
@@ -250,6 +264,7 @@
       return;
     }
     _activeModule = id;
+    _toTop();
     subj.launch();
   }
 
