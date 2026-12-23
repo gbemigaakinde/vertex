@@ -1726,18 +1726,19 @@ async function _submitExpiredExam(token, uid) {
     const transforms = [{ fieldPath: 'totalExamsCompleted', increment: { integerValue: '1' } }];
 
     if (exam.isTaskDay === true) {
-      // Completion is tracked per task document, so finishing an individual
-      // task does not mark the class task for the same day as done.
-      const takenId = (typeof exam.taskDocId === 'string' && exam.taskDocId) ? exam.taskDocId : null;
+      // Completion is tracked per task. One exam can complete several tasks
+      // of the same day (taskDocIds); older exams carry a single taskDocId.
+      const takenIds = (Array.isArray(exam.taskDocIds) && exam.taskDocIds.length ? exam.taskDocIds : [exam.taskDocId])
+        .filter(id => typeof id === 'string' && id);
       const layers  = Array.isArray(exam.taskLayers) ? exam.taskLayers : [];
       let allDone   = true;
-      if (takenId) {
+      if (takenIds.length) {
         const rec     = student && student.coachingCompletedDocs && student.coachingCompletedDocs[sessionDate];
         const already = Array.isArray(rec) ? rec : [];
-        allDone = layers.every(id => id === takenId || already.indexOf(id) !== -1);
+        allDone = layers.every(id => takenIds.indexOf(id) !== -1 || already.indexOf(id) !== -1);
         transforms.push({
           fieldPath: 'coachingCompletedDocs.`' + sessionDate + '`',
-          appendMissingElements: { values: [{ stringValue: takenId }] },
+          appendMissingElements: { values: takenIds.map(id => ({ stringValue: id })) },
         });
       }
       if (allDone) {
