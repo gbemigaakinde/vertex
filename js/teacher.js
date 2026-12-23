@@ -1130,7 +1130,7 @@ function renderTeacherDashboard() {
                 </button>
                 <button id="cancelTaskEditBtn" onclick="Teacher.cancelTaskEdit()" class="btn" style="display:none;font-size:var(--text-sm);white-space:nowrap;">Cancel</button>
               </div>
-              <p style="font-size:var(--text-xs);color:var(--text-4);margin-top:.375rem;">Saving adds a new task and keeps the earlier ones. To change a task, use its Edit button below.</p>
+              <p style="font-size:var(--text-xs);color:var(--text-4);margin-top:.375rem;">Students see all tasks in a week as one, and tasks on the same day become one exam. To change a task, use its Edit button below.</p>
             </div>
 
             <div class="glass-dark" style="padding:1.25rem;border-radius:var(--r-lg);">
@@ -3821,8 +3821,8 @@ async function _saveStudentEdit(uid, previousAdmno) {
       return;
     }
 
-    // Tasks for the same target are all kept. If two of them fall on the same
-    // day, students sit one session for each, so make sure that is intended.
+    // Tasks on the same day are combined into one exam. The exception is a task
+    // that needs a different question set, so only that case is worth asking about.
     // Not asked again for a title/message-only edit of an already active task.
     const scheduleChanged = !prevData || prevData.active !== true ||
       _taskReqFingerprint(prevData) !== _taskReqFingerprint(payload);
@@ -3832,8 +3832,8 @@ async function _saveStudentEdit(uid, previousAdmno) {
       catch (e) { console.warn('[teacher] overlap check failed:', e); }
       if (clash) {
         const okClash = await UI.confirmAction(
-          '"' + clash.title + '" is already set for the same students on ' + clash.days +
-          '. Both tasks will be kept, and students will sit one session for each on those days. Save anyway?'
+          '"' + clash.title + '" falls on ' + clash.days + ' too, but uses a different session, term ' +
+          'or class\u2019s questions, so the two cannot be one exam. Students will take two parts on those days. Save anyway?'
         );
         if (!okClash) return;
       }
@@ -3922,6 +3922,8 @@ async function _saveStudentEdit(uid, previousAdmno) {
       if (!snap.exists) continue;
       for (const t of Tasks.tasksInDoc(id, snap.data())) {
         if (t.id === ownTaskId || t.data.active !== true) continue;
+        const own = _taskTargetClassKey();
+        if (Tasks.sourceKey(t.data, own) === Tasks.sourceKey(payload, own)) continue;
         const shared = Tasks._resolveTaskDates(t.data, { fromDate: today }).filter(d => mine.has(d));
         if (!shared.length) continue;
         const days = shared.slice(0, 3).map(d => {

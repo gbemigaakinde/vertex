@@ -1,6 +1,13 @@
 /* ============================================================
-   js/tasks.js  — v4.7
+   js/tasks.js  — v4.8
    ============================================================
+   v4.8
+   • The student sees one combined task for the week: one card, one tile per
+     day, no per-task breakdown.
+   • Tasks due on the same day are sat as ONE exam (subjects combined). Only
+     tasks that need a different question set (another class's exams, or
+     another session/term) remain a separate part.
+
    v4.7
    • One target (everyone / a class / a student) can now have SEVERAL tasks.
      The first lives in the document's own fields, later ones under
@@ -376,6 +383,8 @@
     _lastDocs = _docs;
     _lastIds  = _ids;
     _startDayWatcher();
+    // Which tasks can share an exam depends on the question bank settings.
+    if (window.QuestionLoader && QuestionLoader.load) QuestionLoader.load().then(refresh);
 
     // Every document must deliver its FIRST snapshot (or error) before the
     // returned promise resolves. Later snapshots of the same document must
@@ -441,6 +450,65 @@
   let _watchedDay    = null;
 
   /* ─────────────────────────────────────────────────────── */
+  /* Combining the tasks of one day into one exam            */
+  /* ─────────────────────────────────────────────────────── */
+  const DEFAULT_DURATION_MS = 2 * 60 * 60 * 1000;
+
+  // One exam can only draw on one question set. Tasks with the same source key
+  // (class whose questions are used + session/term) can be sat together.
+  function _sourceKey(task, ownClass) {
+    const QL  = window.QuestionLoader;
+    const own = _classKey(ownClass);
+    let cls = _classKey(task.examClass);
+    if (cls === own) cls = '';
+    // A class that has since been closed falls back to the own class.
+    if (cls && own && QL && QL.openClassesFor && QL.openClassesFor(own).indexOf(cls) === -1) cls = '';
+
+    const live = (QL && QL.getActivePeriod) ? QL.getActivePeriod() : null;
+    let period = (task.session && task.term) ? { session: task.session, term: Number(task.term) } : live;
+    // A pinned period with no questions serves the default period instead.
+    const bank = cls || own;
+    if (period && period !== live && bank && QL && QL.classHasPeriod && !QL.classHasPeriod(bank, period)) period = live;
+
+    const key = !period ? '' : (QL && QL.periodKey) ? QL.periodKey(period.session, period.term) : period.session + '|' + period.term;
+    return cls + '#' + key;
+  }
+
+  // The settings of one exam that covers several tasks on `dateStr`.
+  function _combineTasks(group, dateStr) {
+    // Subjects: everything any of the tasks asks for. A task that names no
+    // subject does not cancel what the others require.
+    const subjects = [];
+    group.forEach(t => ((t.dateSubjects || {})[dateStr] || []).forEach(s => {
+      if (subjects.indexOf(s) === -1) subjects.push(s);
+    }));
+
+    // Time: the longest. A task without its own limit means the default.
+    const set = group.map(t => t.durationMs).filter(ms => typeof ms === 'number' && ms > 0);
+    let durationMs = set.length ? Math.max.apply(null, set) : null;
+    if (durationMs && set.length < group.length && durationMs < DEFAULT_DURATION_MS) durationMs = null;
+
+    // Monitoring: the strictest of the tasks.
+    const cam    = group.filter(t => t.proctorMode === 'video' || t.proctorMode === 'photo');
+    const screen = group.filter(t => t.screenMode === 'video' || t.screenMode === 'shots');
+    const shortest = (list, field, fallback) =>
+      list.length ? Math.min.apply(null, list.map(t => t[field] || fallback)) : fallback;
+    const pinned = group.find(t => t.session && t.term);
+
+    return Object.assign({}, group[0], {
+      dateSubjects:       { [dateStr]: subjects },
+      durationMs,
+      session:            pinned ? pinned.session : null,
+      term:               pinned ? pinned.term : null,
+      proctorMode:        cam.some(t => t.proctorMode === 'video') ? 'video' : cam.length ? 'photo' : 'off',
+      proctorIntervalSec: shortest(cam, 'proctorIntervalSec', 60),
+      screenMode:         screen.some(t => t.screenMode === 'video') ? 'video' : screen.length ? 'shots' : 'off',
+      screenIntervalSec:  shortest(screen, 'screenIntervalSec', 30),
+      screenUnsupported:  screen.length && screen.every(t => t.screenUnsupported === 'camera') ? 'camera' : 'block',
+    });
+  }
+
+  /* ─────────────────────────────────────────────────────── */
   /* Merge every active task doc that applies to the student */
   /* ─────────────────────────────────────────────────────── */
   // `list` is ordered most-specific first. For every date the first doc in
@@ -450,11 +518,9 @@
     const today = _localDateStr();
     const sd    = AppState.studentData || {};
 
-    // Every doc that contains a date is a "layer" of that date, most specific
-    // first (student > class > everyone). Each layer is completed separately.
-    // The date is owned by the first layer that is NOT yet completed, so when
-    // an individual task is finished the class task takes over again.
-    // Once every layer is completed the date counts as done.
+    // Every task that contains a date is a "layer" of that date, most specific
+    // first (student > class > everyone). All layers that use the same question
+    // set are sat as ONE exam, and completing it completes each of them.
     const layers   = {};
     list.forEach(doc => {
       (doc.dates || []).forEach(d => {
@@ -463,17 +529,25 @@
       });
     });
 
-    const owner      = {};
+    const owner      = {};   // date -> combined settings of the exam to sit
     const layerIds   = {};
     const pendingIds = {};
+    const sittingIds = {};
+    const parts      = {};
     const doneDates  = {};
     Object.keys(layers).forEach(d => {
       const ls      = layers[d];
-      const pending = ls.find(x => !_layerDone(sd, d, x._docId));
+      const pending = ls.filter(x => !_layerDone(sd, d, x._docId));
+      const keyOf   = x => _sourceKey(x, sd.class);
+      const key     = keyOf(pending[0] || ls[0]);
+      const group   = (pending.length ? pending : ls).filter(x => keyOf(x) === key);
+      const total   = new Set(ls.map(keyOf)).size;
       layerIds[d]   = ls.map(x => x._docId);
-      pendingIds[d] = pending ? pending._docId : null;
-      doneDates[d]  = !pending;
-      owner[d]      = pending || ls[0];
+      pendingIds[d] = pending.length ? pending[0]._docId : null;
+      sittingIds[d] = pending.length ? group.map(x => x._docId) : [];
+      parts[d]      = { total: total, done: total - new Set(pending.map(keyOf)).size };
+      doneDates[d]  = !pending.length;
+      owner[d]      = _combineTasks(group, d);
     });
 
     const dates     = Object.keys(layers).sort();
@@ -532,7 +606,7 @@
       dateSubjects,
       durationMs,
       _merged:      true,
-      _tasks:       list.map(d => ({      // every active task, in the order sessions are taken
+      _tasks:       list.map(d => ({      // every active task
         id:           d._docId,
         title:        d.title || '',
         message:      d.message || '',
@@ -542,7 +616,9 @@
         isRecurring:  !!d._isRecurring,
       })),
       _layerIds:    layerIds,     // date -> [task doc ids that apply that day]
-      _pendingIds:  pendingIds,   // date -> id of the task doc to do next (null when all done)
+      _pendingIds:  pendingIds,   // date -> first task still to be done (null when all done)
+      _sittingIds:  sittingIds,   // date -> the tasks the next exam completes
+      _parts:       parts,        // date -> { total, done } exams that day (usually 1)
       _doneDates:   doneDates,    // date -> true when every layer is completed
       _isRecurring: list.some(d => d._isRecurring),
       _isWeekly:    list.some(d => d._isWeekly),
@@ -562,6 +638,9 @@
       dates.indexOf(today) !== -1,
       !!done[today],
       pend[today] || '',
+      (cfg._sittingIds || {})[today] || [],
+      cfg.proctorMode || '',
+      cfg.screenMode || '',
       (cfg.dateSubjects || {})[today] || [],
       cfg.durationMs || 0,
       dates.find(d => d > today && !done[d]) || '',
@@ -746,12 +825,6 @@
     ]);
   }
 
-  function _shortDay(dateStr, withMonth) {
-    const opts = { weekday: 'short', day: 'numeric' };
-    if (withMonth) opts.month = 'short';
-    return _parseLocalDate(dateStr).toLocaleDateString('en-GB', opts);
-  }
-
   function renderTasksHTML() {
     const container = document.getElementById('tasksContainer');
     if (!container) return;
@@ -790,17 +863,12 @@
     if (displayDates.length === 0) { container.innerHTML = ''; return; }
 
     const layerIds = currentTask._layerIds || {};
-    const isDoneOn = (taskId, dateStr) => _layerDone(studentData, dateStr, taskId, todayStr);
-
-    // The tasks that have at least one session in the days being shown,
-    // in the order of their first day.
-    const tasks = (currentTask._tasks || [])
-      .map(t => Object.assign({}, t, { shown: displayDates.filter(d => (layerIds[d] || []).indexOf(t.id) !== -1) }))
-      .filter(t => t.shown.length > 0)
-      .sort((a, b) => (a.shown[0] < b.shown[0] ? -1 : a.shown[0] > b.shown[0] ? 1 : 0));
-    const several   = tasks.length > 1;
-    const taskById  = {};
-    tasks.forEach(t => { taskById[t.id] = t; });
+    const taskById = {};
+    (currentTask._tasks || []).forEach(t => { taskById[t.id] = t; });
+    const tasksOn = d => (layerIds[d] || []).map(id => taskById[id]).filter(Boolean);
+    const shown   = (currentTask._tasks || []).filter(t =>
+      displayDates.some(d => (layerIds[d] || []).indexOf(t.id) !== -1));
+    const unique  = list => list.filter((x, i) => x && list.indexOf(x) === i);
     const weekLabel = weekDates.length > 0 ? 'This Week' : 'Sessions';
 
     let weekDoneCount   = 0;
@@ -819,70 +887,49 @@
       if (isDone)        weekDoneCount++;
       else if (isMissed) weekMissedCount++;
 
-      const dayLayers = layerIds[dateStr] || [];
-      const dayDoneN  = dayLayers.filter(id => isDoneOn(id, dateStr)).length;
-      const multiNote = dayLayers.length > 1 && !isDone && (isToday || isMissed)
-        ? ' · ' + dayDoneN + '/' + dayLayers.length : '';
+      // Only when a day needs more than one exam (different question sets).
+      const part = (currentTask._parts || {})[dateStr];
+      const partNote = part && part.total > 1 && !isDone && (isToday || isMissed)
+        ? ' · ' + part.done + '/' + part.total : '';
 
       let state, iconName, labelText;
       if (isDone)        { state = 'done';     iconName = 'Check';  labelText = 'Done'; }
-      else if (isMissed) { state = 'missed';   iconName = 'X';      labelText = 'Missed' + multiNote; }
-      else if (isToday)  { state = 'today';    iconName = 'Circle'; labelText = 'Today' + multiNote; }
+      else if (isMissed) { state = 'missed';   iconName = 'X';      labelText = 'Missed' + partNote; }
+      else if (isToday)  { state = 'today';    iconName = 'Circle'; labelText = 'Today' + partNote; }
       else               { state = 'upcoming'; iconName = 'Minus';  labelText = 'Upcoming'; }
 
-      // One row per thing to sit that day: which task (when there are
-      // several this week), its subjects and the class whose exam it uses.
-      const rows = dayLayers.map(id => {
-        const t = taskById[id];
-        if (!t) return '';
-        const subjects = _resolveSubjectsForDate(t, dateStr);
-        const ownClass = _classKey(studentData.class);
-        const parts = [];
-        if (several) {
-          const mark = dayLayers.length > 1 && isDoneOn(id, dateStr) ? '✓ ' : '';
-          parts.push('<span class="vtx-day__task">' + mark + _esc(t.title || 'Task') + '</span>');
-        }
-        if (subjects.length) parts.push('<span class="vtx-day__subj">' + _esc(_joinList(subjects)) + '</span>');
-        if (t.examClass && t.examClass !== ownClass) {
-          parts.push('<span class="vtx-day__class">' + _esc(_classLabel(t.examClass)) + ' exam</span>');
-        }
-        return parts.length ? '<li>' + parts.join('') + '</li>' : '';
-      }).join('');
+      const ownClass = _classKey(studentData.class);
+      const dayTasks = tasksOn(dateStr);
+      const subjects = unique([].concat.apply([], dayTasks.map(t => _resolveSubjectsForDate(t, dateStr))));
+      const classes  = unique(dayTasks.map(t => (t.examClass && t.examClass !== ownClass ? _classLabel(t.examClass) : '')));
+      const detail =
+        (subjects.length ? '<p class="vtx-day__subj">' + _esc(_joinList(subjects)) + '</p>' : '') +
+        (classes.length ? '<p class="vtx-day__class">' + _esc(_joinList(classes)) + ' exam</p>' : '');
 
       return '<div class="vtx-day is-' + state + (isToday ? ' is-current' : '') + '">' +
         '<p class="vtx-day__date">' + _esc(formatted) + '</p>' +
         '<p class="vtx-day__icon">' + _icon(iconName, 20) + '</p>' +
         '<p class="vtx-day__label">' + labelText + '</p>' +
-        (rows ? '<ul class="vtx-day__list">' + rows + '</ul>' : '') +
+        detail +
         '</div>';
     }).join('');
 
-    const recurringBadge =
-      '<span class="vtx-tasks__badge">' + _icon('ArrowsClockwise', 11) + ' Recurring</span>';
+    // One heading and one set of instructions for the whole week.
+    const titles = unique(shown.map(t => t.title.trim()));
+    const title  = titles.length === 1 ? titles[0]
+      : titles.length === 0 ? 'Coaching Tasks'
+      : weekDates.length > 0 ? 'This week\u2019s task' : 'Your tasks';
 
-    const messageHTML = text =>
-      '<p class="vtx-tasks__msg">' + _esc(text).replace(/\n/g, '<br>') + '</p>';
+    const DEFAULT_MSG = 'Complete the required exams on the scheduled dates.';
+    let messages = unique(shown.map(t => t.message.trim()));
+    if (messages.length > 1) messages = messages.filter(m => m !== DEFAULT_MSG);
+    if (!messages.length) messages = ['Complete the tests on these dates!'];
+    const intro = '<div class="vtx-tasks__intro">' + messages.map(m =>
+      '<p class="vtx-tasks__msg">' + _esc(m).replace(/\n/g, '<br>') + '</p>').join('') + '</div>';
 
-    let title, intro;
-    if (several) {
-      title = weekDates.length > 0 ? 'This week\u2019s tasks' : 'Your tasks';
-      intro = '<ul class="vtx-tasks__list">' + tasks.map(t => {
-        const done = t.shown.filter(d => isDoneOn(t.id, d)).length;
-        return '<li class="vtx-tasks__item">' +
-          '<div class="vtx-tasks__itemhead">' +
-          '<h4>' + _esc(t.title || 'Task') + '</h4>' +
-          (t.isRecurring ? recurringBadge : '') +
-          '<span class="vtx-tasks__count">' + done + '/' + t.shown.length + ' done</span>' +
-          '</div>' +
-          '<p class="vtx-tasks__days">' + _esc(t.shown.map(d => _shortDay(d, weekDates.length === 0)).join(' · ')) + '</p>' +
-          (t.message ? messageHTML(t.message) : '') +
-          '</li>';
-      }).join('') + '</ul>';
-    } else {
-      const only = tasks[0] || currentTask;
-      title = only.title || 'Coaching Tasks';
-      intro = messageHTML(only.message || 'Complete the tests on these dates!');
-    }
+    const recurringBadge = shown.length && shown.every(t => t.isRecurring)
+      ? '<span class="vtx-tasks__badge">' + _icon('ArrowsClockwise', 11) + ' Recurring</span>'
+      : '';
 
     const historyBadge = totalPast > displayDates.filter(d => d <= todayStr).length
       ? '<div class="vtx-tasks__history"><span>All-time history</span><div>' +
@@ -906,7 +953,7 @@
       '<div class="vtx-tasks">' +
       '<div class="vtx-tasks__head">' +
       '<div class="vtx-tasks__title"><h3>' + _esc(title) + '</h3>' +
-      (!several && tasks[0] && tasks[0].isRecurring ? recurringBadge : '') +
+      recurringBadge +
       '</div>' +
       '<span class="vtx-tasks__total">' + totalDone + '/' + totalPast + ' all-time</span>' +
       '</div>' +
@@ -949,6 +996,7 @@
     layerIdOf: _layerIdOf,
     tasksInDoc: _tasksInDoc,
     docWithTask: _docWithTask,
+    sourceKey: _sourceKey,
     parseTaskId: _parseTaskId,
     targetId: _targetId,
     hasTaskContent: _hasTaskContent,
