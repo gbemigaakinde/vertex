@@ -1,6 +1,10 @@
 /* ============================================================
-   js/tasks.js  — v4.8
+   js/tasks.js  — v4.9
    ============================================================
+   v4.9
+   • The week's card never repeats itself: a title or instruction shared by
+     several tasks is shown once. Only what differs is listed separately.
+
    v4.8
    • The student sees one combined task for the week: one card, one tile per
      day, no per-task breakdown.
@@ -825,6 +829,30 @@
     ]);
   }
 
+  // Two titles or instructions are "the same" when they differ only in
+  // spacing, capitals or the style of quote marks.
+  function _textKey(text) {
+    return String(text || '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"')
+      .replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  // First spelling of each distinct text, ignoring blanks.
+  function _distinct(texts) {
+    const seen = {};
+    return texts.map(t => String(t || '').trim()).filter(t => {
+      const k = _textKey(t);
+      if (!k || seen[k]) return false;
+      seen[k] = true;
+      return true;
+    });
+  }
+
+  function _shortDay(dateStr, withMonth) {
+    const opts = { weekday: 'short', day: 'numeric' };
+    if (withMonth) opts.month = 'short';
+    return _parseLocalDate(dateStr).toLocaleDateString('en-GB', opts);
+  }
+
   function renderTasksHTML() {
     const container = document.getElementById('tasksContainer');
     if (!container) return;
@@ -870,6 +898,7 @@
       displayDates.some(d => (layerIds[d] || []).indexOf(t.id) !== -1));
     const unique  = list => list.filter((x, i) => x && list.indexOf(x) === i);
     const weekLabel = weekDates.length > 0 ? 'This Week' : 'Sessions';
+    const titles    = _distinct(shown.map(t => t.title));
 
     let weekDoneCount   = 0;
     let weekMissedCount = 0;
@@ -902,7 +931,10 @@
       const dayTasks = tasksOn(dateStr);
       const subjects = unique([].concat.apply([], dayTasks.map(t => _resolveSubjectsForDate(t, dateStr))));
       const classes  = unique(dayTasks.map(t => (t.examClass && t.examClass !== ownClass ? _classLabel(t.examClass) : '')));
+      // Name the task on the day only when the week's titles differ.
+      const names  = titles.length > 1 ? _distinct(dayTasks.map(t => t.title)) : [];
       const detail =
+        (names.length ? '<p class="vtx-day__task">' + _esc(_joinList(names)) + '</p>' : '') +
         (subjects.length ? '<p class="vtx-day__subj">' + _esc(_joinList(subjects)) + '</p>' : '') +
         (classes.length ? '<p class="vtx-day__class">' + _esc(_joinList(classes)) + ' exam</p>' : '');
 
@@ -914,22 +946,47 @@
         '</div>';
     }).join('');
 
-    // One heading and one set of instructions for the whole week.
-    const titles = unique(shown.map(t => t.title.trim()));
-    const title  = titles.length === 1 ? titles[0]
+    const title = titles.length === 1 ? titles[0]
       : titles.length === 0 ? 'Coaching Tasks'
-      : weekDates.length > 0 ? 'This week\u2019s task' : 'Your tasks';
+      : weekDates.length > 0 ? 'This week\u2019s tasks' : 'Your tasks';
 
-    const DEFAULT_MSG = 'Complete the required exams on the scheduled dates.';
-    let messages = unique(shown.map(t => t.message.trim()));
-    if (messages.length > 1) messages = messages.filter(m => m !== DEFAULT_MSG);
+    const recurringBadge =
+      '<span class="vtx-tasks__badge">' + _icon('ArrowsClockwise', 11) + ' Recurring</span>';
+    const allRecurring = shown.length > 0 && shown.every(t => t.isRecurring);
+    const messageHTML = text =>
+      '<p class="vtx-tasks__msg">' + _esc(text).replace(/\n/g, '<br>') + '</p>';
+
+    // The stock sentence saved when a teacher leaves the box empty says nothing
+    // extra, so it is ignored whenever a real instruction exists.
+    const stockKey = _textKey('Complete the required exams on the scheduled dates.');
+    let messages = _distinct(shown.map(t => t.message));
+    if (messages.length > 1) messages = messages.filter(m => _textKey(m) !== stockKey);
     if (!messages.length) messages = ['Complete the tests on these dates!'];
-    const intro = '<div class="vtx-tasks__intro">' + messages.map(m =>
-      '<p class="vtx-tasks__msg">' + _esc(m).replace(/\n/g, '<br>') + '</p>').join('') + '</div>';
 
-    const recurringBadge = shown.length && shown.every(t => t.isRecurring)
-      ? '<span class="vtx-tasks__badge">' + _icon('ArrowsClockwise', 11) + ' Recurring</span>'
-      : '';
+    let intro;
+    if (messages.length === 1) {
+      // One instruction covers everything: show it once.
+      intro = '<div class="vtx-tasks__intro">' + messageHTML(messages[0]) + '</div>';
+    } else {
+      // One box per distinct instruction, with the days it applies to.
+      intro = '<ul class="vtx-tasks__list">' + messages.map(message => {
+        const key    = _textKey(message);
+        const mine   = shown.filter(t => _textKey(t.message) === key);
+        const days   = displayDates.filter(d => mine.some(t => (layerIds[d] || []).indexOf(t.id) !== -1));
+        const done   = days.filter(d => mine.every(t =>
+          (layerIds[d] || []).indexOf(t.id) === -1 || _layerDone(studentData, d, t.id, todayStr))).length;
+        const names  = titles.length > 1 ? _distinct(mine.map(t => t.title)) : [];
+        return '<li class="vtx-tasks__item">' +
+          '<div class="vtx-tasks__itemhead">' +
+          (names.length ? '<h4>' + _esc(_joinList(names)) + '</h4>' : '') +
+          (!allRecurring && mine.every(t => t.isRecurring) ? recurringBadge : '') +
+          '<span class="vtx-tasks__days">' + _esc(days.map(d => _shortDay(d, weekDates.length === 0)).join(' · ')) + '</span>' +
+          '<span class="vtx-tasks__count">' + done + '/' + days.length + ' done</span>' +
+          '</div>' +
+          messageHTML(message) +
+          '</li>';
+      }).join('') + '</ul>';
+    }
 
     const historyBadge = totalPast > displayDates.filter(d => d <= todayStr).length
       ? '<div class="vtx-tasks__history"><span>All-time history</span><div>' +
@@ -953,7 +1010,7 @@
       '<div class="vtx-tasks">' +
       '<div class="vtx-tasks__head">' +
       '<div class="vtx-tasks__title"><h3>' + _esc(title) + '</h3>' +
-      recurringBadge +
+      (allRecurring ? recurringBadge : '') +
       '</div>' +
       '<span class="vtx-tasks__total">' + totalDone + '/' + totalPast + ' all-time</span>' +
       '</div>' +
