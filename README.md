@@ -296,13 +296,15 @@ A task is a document in `coachingTasks`. The document id says who it applies to:
 | `class_<class>` / `weekly_class_<class>` | one class (e.g. `class_jss1`) | one-off / recurring |
 | `student_<uid>` / `weekly_student_<uid>` | one student | one-off / recurring |
 
-A student's app listens to the six documents that can apply to them and **merges every active one** (`js/tasks.js`, `_mergeTaskDocs`):
+**Several tasks per target.** A document holds its first task in its own fields and any later ones under `more.<key>` (same fields). Saving a new task adds to the document; it never replaces an earlier one. In code a task id is `<docId>` or `<docId>~<key>`. Each new task carries `createdOn` and never counts for earlier days.
+
+A student's app listens to the six documents that can apply to them and **merges every active task** (`js/tasks.js`, `_mergeTaskDocs`). "This week" lists all of them together:
 
 - A date is a task day if **any** active document contains it.
-- For each date, the most specific document decides the subject restriction and the time limit (student, then class, then everyone; a one-off before a recurring document of the same scope). A document that lists no subjects for a date means "no restriction" for that date.
+- For each date, the most specific document decides the subject restriction and the time limit (student, then class, then everyone; a one-off before a recurring task of the same scope, then the older task first). Each task due on a date is a separate session. A document that lists no subjects for a date means "no restriction" for that date.
 - The time limit only applies on a task day. On other days the default exam time is used.
 - Open-ended recurring tasks (no end date) keep running; they are expanded about 120 days ahead of today.
-- Completing an exam on a task day records which task document it counted for in `coachingCompletedDocs.<YYYY-MM-DD>` (array of task doc ids) on the student document. `coachingCompleted.<YYYY-MM-DD> = true` is written once every task that applies that day is completed. If a student has an individual task and a class task on the same day, finishing the individual one hands the day back to the class task. The teacher dashboard and the push reminders in `worker.js` read these fields. Each task document carries a `rev` stamped on creation and whenever what students must do changes (dates, subjects, time limit, proctoring); completions are stored as `<docId>@<rev>`, so deleting a task and creating a new one never inherits the old one's completions, while a title or message edit keeps them.
+- Completing an exam on a task day records which task document it counted for in `coachingCompletedDocs.<YYYY-MM-DD>` (array of task ids) on the student document. `coachingCompleted.<YYYY-MM-DD> = true` is written once every task that applies that day is completed. If a student has an individual task and a class task on the same day, finishing the individual one hands the day back to the class task. The teacher dashboard and the push reminders in `worker.js` read these fields. Each task document carries a `rev` stamped on creation and whenever what students must do changes (dates, subjects, time limit, proctoring); completions are stored as `<docId>@<rev>`, so deleting a task and creating a new one never inherits the old one's completions, while a title or message edit keeps them.
 
 The Worker (`worker.js`) uses the same rules to decide which reminder to send, so any change to how dates are expanded must be made in both `js/tasks.js` and `worker.js`.
 

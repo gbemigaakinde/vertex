@@ -2341,6 +2341,9 @@ function _computeTaskDatesInRange(task, fromDateStr, toDateStr) {
   const recurrence = task.recurrence ||
     (Array.isArray(task.weeklyDays) && task.weeklyDays.length > 0 ? 'weekly' : 'once');
 
+  // A task never counts for days before it was created.
+  if (task.createdOn && task.createdOn > fromDateStr) fromDateStr = task.createdOn;
+
   if (recurrence === 'once') {
     (task.dates || []).forEach(function (d) {
       if (d >= fromDateStr && d <= toDateStr) dates.push(d);
@@ -2382,6 +2385,12 @@ function _computeTaskDatesInRange(task, fromDateStr, toDateStr) {
   return dates;
 }
 
+/* ── A document holds one task in its own fields, plus any under `more` ── */
+function _tasksInDoc(data) {
+  if (!data) return [];
+  return [data].concat(Object.values(data.more || {}));
+}
+
 /* ── Look up this student's real upcoming scheduled sessions ── */
 async function _getUpcomingTaskDates(uid, classStr, accessToken, todayStr, lookaheadDays, taskDocCache) {
   const toDateStr = _lagosDateStrOffset(lookaheadDays);
@@ -2399,8 +2408,10 @@ async function _getUpcomingTaskDates(uid, classStr, accessToken, todayStr, looka
       if (taskDocCache) taskDocCache.set(docId, task);
     }
 
-    if (!task || task.active !== true) continue;
-    _computeTaskDatesInRange(task, todayStr, toDateStr).forEach(d => allDates.add(d));
+    _tasksInDoc(task).forEach(function (t) {
+      if (!t || t.active !== true) return;
+      _computeTaskDatesInRange(t, todayStr, toDateStr).forEach(d => allDates.add(d));
+    });
   }
 
   return [...allDates].sort();
