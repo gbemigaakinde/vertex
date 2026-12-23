@@ -2063,6 +2063,22 @@ async function renderSubjectSelection() {
          </div>`
       : '';
 
+    // More than one session today: say which task this one is for.
+    let taskSessionBannerHtml = '';
+    const _cfgToday  = S().currentTaskConfig;
+    const _todayIds  = (_cfgToday && _cfgToday.active && (_cfgToday._layerIds || {})[_todayStr()]) || [];
+    if (!todayTaskDone && !bankState.problem && _todayIds.length > 1) {
+      const nextId = (_cfgToday._pendingIds || {})[_todayStr()];
+      const rec    = (S().studentData.coachingCompletedDocs || {})[_todayStr()] || [];
+      const doneN  = _todayIds.filter(id => rec.indexOf(id) !== -1).length;
+      const next   = (_cfgToday._tasks || []).find(t => t.id === nextId);
+      taskSessionBannerHtml =
+        '<div role="status" style="margin-bottom:1.25rem;background:var(--accent-subtle);border:1px solid var(--accent-border);' +
+        'border-radius:var(--r-lg);padding:.75rem 1rem;text-align:left;font-size:.8125rem;color:var(--text-2);overflow-wrap:anywhere;">' +
+        '<strong style="color:var(--accent-text);">Session ' + (doneN + 1) + ' of ' + _todayIds.length + ' today</strong>' +
+        (next && next.title ? ': ' + _escHtml(next.title) : '') + '</div>';
+    }
+
     // Today's task was set on another class's exams (opened to this student's class).
     let taskClassBannerHtml = '';
     if (!todayTaskDone && !bankState.problem && examKey !== classKey && _taskExamClass(classKey) === examKey) {
@@ -2353,6 +2369,7 @@ async function renderSubjectSelection() {
         ${offDayBannerHtml}
         ${(todayTaskDone || bankState.problem) ? '' : restrictionBannerHtml}
         ${taskClassBannerHtml}
+        ${taskSessionBannerHtml}
 
         <div class="vtx-dash-cols">
         <div class="vtx-dash-main">

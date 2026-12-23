@@ -1130,6 +1130,7 @@ function renderTeacherDashboard() {
                 </button>
                 <button id="cancelTaskEditBtn" onclick="Teacher.cancelTaskEdit()" class="btn" style="display:none;font-size:var(--text-sm);white-space:nowrap;">Cancel</button>
               </div>
+              <p style="font-size:var(--text-xs);color:var(--text-4);margin-top:.375rem;">Saving adds a new task and keeps the earlier ones. To change a task, use its Edit button below.</p>
             </div>
 
             <div class="glass-dark" style="padding:1.25rem;border-radius:var(--r-lg);">
@@ -3508,11 +3509,13 @@ async function _saveStudentEdit(uid, previousAdmno) {
   async function editTask(docId) {
     if (!docId) return;
 
+    // `docId` is a task id; several tasks can share one document.
+    const taskId = docId;
+    docId = Tasks.targetId(taskId);
     let d;
     try {
-      const snap = await Db().collection('coachingTasks').doc(docId).get();
-      if (!snap.exists) { UI.toast('That task no longer exists.', 'warning'); return; }
-      d = snap.data() || {};
+      d = await _readTask(taskId);
+      if (!d) { UI.toast('That task no longer exists.', 'warning'); return; }
     } catch (err) {
       console.error('[teacher] editTask load error:', err);
       UI.toast('Could not load the task.', 'error');
@@ -3609,7 +3612,7 @@ async function _saveStudentEdit(uid, previousAdmno) {
       });
     }
 
-    _editingTaskId = docId;
+    _editingTaskId = taskId;
     _setTaskIdentityLocked(true);
 
     const banner = document.getElementById('taskEditBanner');
@@ -3627,7 +3630,8 @@ async function _saveStudentEdit(uid, previousAdmno) {
   }
 
   async function saveTasksConfig() {
-    const docId = _editingTaskId || _currentTaskDocId();
+    const editingId = _editingTaskId;
+    const docId = editingId ? Tasks.targetId(editingId) : _currentTaskDocId();
     if (!docId) {
       if (_assignScope === 'class')   { UI.toast('Please select a class.',   'warning'); return; }
       if (_assignScope === 'student') { UI.toast('Please select a student.', 'warning'); return; }
@@ -3655,7 +3659,7 @@ async function _saveStudentEdit(uid, previousAdmno) {
       const dateRows = Array.from(document.querySelectorAll('.task-date-row'));
       if (dateRows.length === 0) { UI.toast('Please add at least one date.', 'warning'); return; }
 
-      const dates        = Array.from(new Set(dateRows.map(r => r.dataset.date).filter(Boolean)));
+      let dates          = Array.from(new Set(dateRows.map(r => r.dataset.date).filter(Boolean))).sort();
       const _todayChk    = (window.Tasks && Tasks._localDateStr) ? Tasks._localDateStr() : '';
       if (dates.length === 0) { UI.toast('Please add at least one date.', 'warning'); return; }
       if (!_editingTaskId && _todayChk && dates.every(d => d < _todayChk)) {
@@ -3667,6 +3671,16 @@ async function _saveStudentEdit(uid, previousAdmno) {
         dateSubjects[row.dataset.date] =
           [...row.querySelectorAll('.date-subj-cb:checked')].map(cb => cb.value);
       });
+
+      // A new task cannot be done on a day that has already gone.
+      if (!_editingTaskId && _todayChk) {
+        const kept = dates.filter(d => d >= _todayChk);
+        if (kept.length < dates.length) {
+          UI.toast('Past dates were left out, because students can no longer do them.', 'warning', 5000);
+          Object.keys(dateSubjects).forEach(d => { if (d < _todayChk) delete dateSubjects[d]; });
+          dates = kept;
+        }
+      }
 
       payload = {
         recurrence:  'once',
@@ -3778,49 +3792,65 @@ async function _saveStudentEdit(uid, previousAdmno) {
       }
     } catch (pe) { console.warn('[teacher] period check failed:', pe); }
 
-    // A recurring task whose date window contains none of the chosen weekdays
-    // would save fine and then never show up for anyone.
-    if (payload.recurrence !== 'once' && window.Tasks && Tasks._resolveTaskDates) {
-      if (Tasks._resolveTaskDates(payload).length === 0) {
-        UI.toast('None of the selected days fall between the start and end dates. Adjust the dates or days.', 'warning', 6000);
+    // The stored copy of the task being edited (null for a new task).
+    let prevData = null;
+    if (editingId) {
+      try { prevData = await _readTask(editingId); }
+      catch (checkErr) {
+        console.warn('[teacher] saveTasksConfig could not read the task:', checkErr);
+        UI.toast('Could not load the task. Check your connection and try again.', 'error');
         return;
       }
+      if (!prevData) { UI.toast('That task was deleted while you were editing it.', 'warning'); _exitTaskEditMode(); return; }
     }
 
-    // Saving writes to a fixed document per target, so it silently replaced
-    // whatever task was already there. Ask first.
-    let prevData = null;
-    try {
-      const existingSnap = await Db().collection('coachingTasks').doc(docId).get();
-      if (existingSnap.exists) {
-        const ex = existingSnap.data() || {};
-        prevData = ex;
-        if (_editingTaskId) {
-          // Editing on purpose, so no "replace?" prompt. Only warn when the
-          // change makes students who already did today's session redo it.
-          if (ex.active === true && _taskReqFingerprint(ex) !== _taskReqFingerprint(payload)) {
-            const okEdit = await UI.confirmAction(
-              'These changes alter what students must do (dates, subjects, time limit or monitoring). ' +
-              'Students who already completed the current session will need to do it again. Save anyway?'
-            );
-            if (!okEdit) return;
-          }
-        } else {
-          const ok = await UI.confirmAction(
-            'A ' + (_taskScope === 'once' ? 'one-time' : 'recurring') + ' task' +
-            (ex.title ? ' ("' + ex.title + '")' : '') +
-            ' already exists for this target. Saving will replace it. Continue?'
-          );
-          if (!ok) return;
-        }
+    // When the task was first created; it never counts for days before that.
+    const todayLocal = Tasks._localDateStr();
+    if (prevData) {
+      if (prevData.createdOn) payload.createdOn = prevData.createdOn;
+      if (prevData.createdMs) payload.createdMs = prevData.createdMs;
+    } else {
+      payload.createdOn = todayLocal;
+      payload.createdMs = Date.now();
+    }
+
+    // A recurring task whose date window contains none of the chosen weekdays
+    // would save fine and then never show up for anyone.
+    if (payload.recurrence !== 'once' && Tasks._resolveTaskDates(payload).length === 0) {
+      UI.toast('None of the selected days fall between the start and end dates (from today on, for a new task). Adjust the dates or days.', 'warning', 6000);
+      return;
+    }
+
+    // Tasks for the same target are all kept. If two of them fall on the same
+    // day, students sit one session for each, so make sure that is intended.
+    // Not asked again for a title/message-only edit of an already active task.
+    const scheduleChanged = !prevData || prevData.active !== true ||
+      _taskReqFingerprint(prevData) !== _taskReqFingerprint(payload);
+    if (payload.active && scheduleChanged) {
+      let clash = null;
+      try { clash = await _findClash(docId, editingId, payload); }
+      catch (e) { console.warn('[teacher] overlap check failed:', e); }
+      if (clash) {
+        const okClash = await UI.confirmAction(
+          '"' + clash.title + '" is already set for the same students on ' + clash.days +
+          '. Both tasks will be kept, and students will sit one session for each on those days. Save anyway?'
+        );
+        if (!okClash) return;
       }
-    } catch (checkErr) {
-      console.warn('[teacher] saveTasksConfig existing-task check failed:', checkErr);
     }
 
-    // Stamp the task version. A brand new task (or one re-created after being
-    // deleted) and any change to what students must do gets a new `rev`, so
-    // earlier completions do not carry over. A title/message-only edit keeps it.
+    if (prevData && prevData.active === true &&
+        _taskReqFingerprint(prevData) !== _taskReqFingerprint(payload)) {
+      const okEdit = await UI.confirmAction(
+        'These changes alter what students must do (dates, subjects, time limit or monitoring). ' +
+        'Students who already completed the current session will need to do it again. Save anyway?'
+      );
+      if (!okEdit) return;
+    }
+
+    // Stamp the task version. A new task and any change to what students must
+    // do gets a new `rev`, so earlier completions do not carry over. A
+    // title/message-only edit keeps it.
     if (prevData && _taskReqFingerprint(prevData) === _taskReqFingerprint(payload)) {
       if (prevData.rev) payload.rev = prevData.rev;
     } else {
@@ -3830,7 +3860,7 @@ async function _saveStudentEdit(uid, previousAdmno) {
     const btn = document.getElementById('saveTasksBtn');
     UI.setLoading(btn, true);
     try {
-      await Db().collection('coachingTasks').doc(docId).set(payload);
+      await _writeTask(docId, editingId, () => payload);
       const wasEditing = !!_editingTaskId;
       if (active) {
         UI.toast(wasEditing ? 'Task updated.' : 'Task saved.', 'success');
@@ -3846,6 +3876,64 @@ async function _saveStudentEdit(uid, previousAdmno) {
     }
   }
   
+  // ── Reading and writing single tasks ─────────────────────
+  async function _readTask(taskId) {
+    const docId = Tasks.targetId(taskId);
+    const snap  = await Db().collection('coachingTasks').doc(docId).get();
+    if (!snap.exists) return null;
+    const found = Tasks.tasksInDoc(docId, snap.data()).find(t => t.id === taskId);
+    return found ? found.data : null;
+  }
+
+  // Changes ONE task inside its document, in a transaction so the other tasks
+  // there are never lost. `taskId` null adds a new task. `change` gets the
+  // current task and returns the new one, or null to delete it.
+  async function _writeTask(docId, taskId, change) {
+    const ref = Db().collection('coachingTasks').doc(docId);
+    await Db().runTransaction(async tx => {
+      const snap    = await tx.get(ref);
+      const current = snap.exists ? (snap.data() || {}) : {};
+      const tasks   = Tasks.tasksInDoc(docId, current);
+      let key, old = null;
+      if (taskId) {
+        const found = tasks.find(t => t.id === taskId);
+        if (!found) throw Object.assign(new Error('task gone'), { code: 'not-found' });
+        key = Tasks.parseTaskId(taskId).key;
+        old = found.data;
+      } else {
+        key = tasks.some(t => t.id === docId)
+          ? 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+          : '';
+      }
+      const next = Tasks.docWithTask(current, key, change(old));
+      if (next) tx.set(ref, next); else tx.delete(ref);
+    });
+  }
+
+  // First active task for the same target (one-time or recurring) that shares
+  // an upcoming day with `payload`.
+  async function _findClash(docId, ownTaskId, payload) {
+    const base   = docId.replace(/^weekly_/, '');
+    const docIds = (base === 'global' || base === 'weekly') ? ['global', 'weekly'] : [base, 'weekly_' + base];
+    const today  = Tasks._localDateStr();
+    const mine   = new Set(Tasks._resolveTaskDates(payload, { fromDate: today }));
+    for (const id of docIds) {
+      const snap = await Db().collection('coachingTasks').doc(id).get();
+      if (!snap.exists) continue;
+      for (const t of Tasks.tasksInDoc(id, snap.data())) {
+        if (t.id === ownTaskId || t.data.active !== true) continue;
+        const shared = Tasks._resolveTaskDates(t.data, { fromDate: today }).filter(d => mine.has(d));
+        if (!shared.length) continue;
+        const days = shared.slice(0, 3).map(d => {
+          const p = d.split('-');
+          return new Date(+p[0], +p[1] - 1, +p[2]).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+        }).join(', ') + (shared.length > 3 ? ' and ' + (shared.length - 3) + ' more day(s)' : '');
+        return { title: t.data.title || 'Untitled task', days };
+      }
+    }
+    return null;
+  }
+
   function _startGlobalStudentCache() {
   _cancel('msgStudents');
   _msgStudentCache = [];
@@ -3958,14 +4046,12 @@ function _renderExistingTasksList(docs) {
       inner.appendChild(container);
     }
 
-    // Skip the legacy 'current' doc and empty placeholder docs (older versions
-    // created {studentName} only documents when a student's profile was edited).
-    const tasks = docs.filter(d => {
-      if (d.id === 'current') return false;
-      const x = d.data() || {};
-      const hasContent = x.active !== undefined || x.title || x.recurrence ||
-        (Array.isArray(x.dates) && x.dates.length > 0) || x.startDate;
-      return !!hasContent;
+    // One entry per task (a document can hold several). Skips the legacy
+    // 'current' doc and empty {studentName}-only placeholder documents.
+    const tasks = [];
+    docs.forEach(d => {
+      if (d.id === 'current') return;
+      Tasks.tasksInDoc(d.id, d.data() || {}).forEach(t => tasks.push({ id: t.id, data: () => t.data }));
     });
     if (tasks.length === 0) { container.innerHTML = ''; _renderStudentProgress([]); return; }
 
@@ -3985,7 +4071,8 @@ function _renderExistingTasksList(docs) {
       return { label:docId, color:'var(--text-3)', bg:'var(--bg-subtle)', border:'var(--border)' };
     }
 
-    function resolveStudentName(docId) {
+    function resolveStudentName(taskId) {
+      const docId = Tasks.targetId(taskId);
       const prefix = docId.startsWith('weekly_student_') ? 'weekly_student_'
                    : docId.startsWith('student_')        ? 'student_'
                    : null;
@@ -4003,13 +4090,14 @@ function _renderExistingTasksList(docs) {
              doc.id.startsWith('weekly_');
     }
 
-    container.innerHTML =
-      '<div style="border-top:1px solid var(--border);padding-top:1rem;margin-top:.25rem;">' +
-      '<h3 style="font-size:var(--text-sm);font-weight:700;color:var(--text-1);margin-bottom:.625rem;">Existing Tasks</h3>' +
-      '<div style="display:flex;flex-direction:column;gap:.375rem;">' +
-      tasks.map(doc => {
+    // Finished tasks are kept (for history and reports) but folded away.
+    const current  = tasks.filter(t => !_isTaskFinished(t.data()));
+    const finished = tasks.filter(t => _isTaskFinished(t.data()));
+    const oldWasOpen = !!container.querySelector('.vtx-old-tasks[open]');
+
+    const card = doc => {
         const d           = doc.data();
-        const scope       = scopeLabel(doc.id);
+        const scope       = scopeLabel(Tasks.targetId(doc.id));
         const studentName = resolveStudentName(doc.id);
         const scopeDisp   = studentName
           ? (doc.id.startsWith('weekly_') ? 'Recurring · Student: ' : 'Student: ') + studentName
@@ -4073,10 +4161,30 @@ function _renderExistingTasksList(docs) {
           ` onmouseleave="this.style.color='var(--text-4)'">&times;</button>` +
           '</div>' +
           '</div>';
-      }).join('') +
-      '</div></div>';
+    };
 
-    _renderStudentProgress(tasks);
+    container.innerHTML =
+      '<div style="border-top:1px solid var(--border);padding-top:1rem;margin-top:.25rem;">' +
+      '<h3 style="font-size:var(--text-sm);font-weight:700;color:var(--text-1);margin-bottom:.625rem;">Existing Tasks</h3>' +
+      '<div style="display:flex;flex-direction:column;gap:.375rem;">' +
+      (current.map(card).join('') || '<p style="font-size:var(--text-xs);color:var(--text-3);">No current tasks.</p>') +
+      '</div>' +
+      (finished.length
+        ? '<details class="vtx-old-tasks"' + (oldWasOpen ? ' open' : '') + '><summary>Finished tasks (' + finished.length + ')</summary><div>' +
+          finished.map(card).join('') + '</div></details>'
+        : '') +
+      '</div>';
+
+    _renderStudentProgress(current.concat(finished));
+  }
+
+  // True when a task has no session left from today on.
+  function _isTaskFinished(d) {
+    const today = Tasks._localDateStr();
+    if (d.recurrence && d.recurrence !== 'once') return !!d.endDate && d.endDate < today;
+    const dates = Array.isArray(d.dates) ? d.dates : [];
+    if (d.weeklyDays && d.weeklyDays.length && !d.recurrence) return !!d.endDate && d.endDate < today;
+    return dates.length > 0 && dates.every(x => x < today);
   }
 
   function _renderStudentProgress(taskDocs) {
@@ -4113,7 +4221,7 @@ function _renderExistingTasksList(docs) {
     }
 
     function getStudentsForTask(doc) {
-      const id = doc.id;
+      const id = Tasks.targetId(doc.id);
       if (id === 'global' || id === 'weekly') return _msgStudentCache;
       if (id.startsWith('weekly_class_')) {
         const cls = id.replace('weekly_class_', '');
@@ -4168,7 +4276,7 @@ function _renderExistingTasksList(docs) {
              doc.id === 'weekly' || doc.id.startsWith('weekly_');
     }
 
-    container.innerHTML = activeTasks.map(doc => {
+    const progressBlock = doc => {
       const d        = doc.data();
       const title    = d.title || doc.id;
       const allDates = getTaskDates(doc);
@@ -4259,7 +4367,7 @@ function _renderExistingTasksList(docs) {
           </summary>
           <div style="overflow-x:auto;border:1px solid var(--border);
                       border-radius:0 0 8px 8px;border-top:none;margin-top:-1px;">
-            <table style="width:100%;border-collapse:collapse;min-width:360px;">
+            <table class="vtx-prog" style="width:100%;border-collapse:collapse;min-width:360px;">
               <thead>
                 <tr style="border-bottom:1.5px solid var(--border);background:var(--bg-subtle);">
                   <th style="text-align:left;padding:.375rem .75rem;border-right:1px solid var(--border);
@@ -4308,7 +4416,14 @@ function _renderExistingTasksList(docs) {
           ${weeksHTML || '<p style="font-size:var(--text-sm);color:var(--text-3);">No sessions yet.</p>'}
         </div>
       </div>`;
-    }).filter(Boolean).join('');
+    };
+
+    const live = activeTasks.filter(t => !_isTaskFinished(t.data())).map(progressBlock).join('');
+    const past = activeTasks.filter(t => _isTaskFinished(t.data())).map(progressBlock).join('');
+    const pastWasOpen = !!container.querySelector('.vtx-old-tasks[open]');
+    container.innerHTML = live + (past
+      ? '<details class="vtx-old-tasks"' + (pastWasOpen ? ' open' : '') + '><summary>Progress on finished tasks</summary><div>' + past + '</div></details>'
+      : '');
   }
 
   // Completion map {date: true} for ONE task. Completions are recorded per
@@ -4355,10 +4470,10 @@ function _renderExistingTasksList(docs) {
   async function toggleTaskActive(docId, makeActive) {
     if (!docId) return;
     try {
-      await Db().collection('coachingTasks').doc(docId).update({
+      await _writeTask(Tasks.targetId(docId), docId, old => Object.assign({}, old, {
         active: !!makeActive,
         updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-      });
+      }));
       UI.toast(makeActive ? 'Task activated. Students can see it now.' : 'Task deactivated. Students no longer see it.', 'success');
     } catch (err) {
       console.error('[teacher] toggleTaskActive error:', err);
@@ -4368,10 +4483,10 @@ function _renderExistingTasksList(docs) {
 
   async function deleteTask(docId) {
     if (!docId) return;
-    const ok = await UI.confirmAction('Delete this task? Students will stop seeing it immediately.');
+    const ok = await UI.confirmAction('Delete this task? Students will stop seeing it immediately, and its progress report goes with it. Other tasks are not affected.');
     if (!ok) return;
     try {
-      await Db().collection('coachingTasks').doc(docId).delete();
+      await _writeTask(Tasks.targetId(docId), docId, () => null);
       if (_editingTaskId === docId) _exitTaskEditMode();
       UI.toast('Task deleted.', 'success');
     } catch (err) {
@@ -5810,9 +5925,8 @@ async function _deleteTimetable(weekKey) {
 
     let taskDoc;
     try {
-      const snap = await Db().collection('coachingTasks').doc(docId).get();
-      if (!snap.exists) { UI.toast('Task not found.', 'error'); return; }
-      taskDoc = snap.data();
+      taskDoc = await _readTask(docId);
+      if (!taskDoc) { UI.toast('Task not found.', 'error'); return; }
     } catch (e) {
       console.error('[teacher] exportTaskReportPDF fetch error:', e);
       UI.toast('Failed to fetch task data.', 'error');
@@ -5851,7 +5965,7 @@ async function _deleteTimetable(weekKey) {
       return [];
     }
 
-    const students = getStudentsForDocId(docId);
+    const students = getStudentsForDocId(Tasks.targetId(docId));
 
     function fmtDate(str) {
       if (!str) return '-';
@@ -6051,7 +6165,7 @@ async function _deleteTimetable(weekKey) {
     doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
     const statusW = doc.getTextWidth(statusWord);
     const metaX = MARGIN + 4 + statusW + 3;
-    const metaTxt = '|  ' + _pdfClean(scopeText(docId));
+    const metaTxt = '|  ' + _pdfClean(scopeText(Tasks.targetId(docId)));
     put(fit(metaTxt, PAGE_W - MARGIN - metaX, 9, 'normal'), metaX, 9, 'normal', C.muted);
     y += 11;
 

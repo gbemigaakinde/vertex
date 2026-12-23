@@ -1,6 +1,14 @@
 /* ============================================================
-   js/tasks.js  — v4.6
+   js/tasks.js  — v4.7
    ============================================================
+   v4.7
+   • One target (everyone / a class / a student) can now have SEVERAL tasks.
+     The first lives in the document's own fields, later ones under
+     `more.<key>`. Saving a new task no longer overwrites the previous one.
+   • "This week" shows every task of the week together: each task's title,
+     message and days, and one tile per day listing what is due that day.
+   • A task never counts for days before it was created (`createdOn`).
+
    v4.6 fixes
    • Completions are tied to a task VERSION (`rev`), so deleting a task and
      creating a new one no longer inherits the old one's "done" state.
@@ -124,6 +132,62 @@
     return doc && doc.rev ? docId + '@' + doc.rev : docId;
   }
 
+  /* ─────────────────────────────────────────────────────── */
+  /* Several tasks inside one coachingTasks document         */
+  /* ─────────────────────────────────────────────────────── */
+  // A task id is "<docId>" for the task held in the document's own fields,
+  // or "<docId>~<key>" for one held under `more.<key>`.
+  function _parseTaskId(taskId) {
+    const s = String(taskId || '');
+    const i = s.indexOf('~');
+    return i === -1 ? { docId: s, key: '' } : { docId: s.slice(0, i), key: s.slice(i + 1) };
+  }
+
+  // The document id (which says who the task is for) behind a task id.
+  function _targetId(taskId) {
+    return _parseTaskId(taskId).docId;
+  }
+
+  // False for empty placeholders (e.g. a document holding only studentName).
+  function _hasTaskContent(x) {
+    return !!(x && (x.active !== undefined || x.title || x.recurrence ||
+      (Array.isArray(x.dates) && x.dates.length > 0) || x.startDate));
+  }
+
+  // Every task stored in one document, oldest first.
+  function _tasksInDoc(docId, data) {
+    if (!data) return [];
+    const out = [];
+    const own = Object.assign({}, data);
+    delete own.more;
+    if (_hasTaskContent(own)) out.push({ id: docId, data: own });
+    const more = data.more || {};
+    Object.keys(more).forEach(function (key) {
+      if (_hasTaskContent(more[key])) out.push({ id: docId + '~' + key, data: more[key] });
+    });
+    return out.sort(function (a, b) {
+      return ((a.data.createdMs || 0) - (b.data.createdMs || 0)) || (a.id < b.id ? -1 : 1);
+    });
+  }
+
+  // Copy of a document with the task under `key` set to `task` (null removes
+  // it). Returns null when nothing is left, so the document can be deleted.
+  function _docWithTask(current, key, task) {
+    const cur  = current || {};
+    const more = Object.assign({}, cur.more || {});
+    let own    = Object.assign({}, cur);
+    delete own.more;
+
+    if (!key)      own = task ? Object.assign({}, task) : {};
+    else if (task) more[key] = task;
+    else           delete more[key];
+
+    const hasMore = Object.keys(more).length > 0;
+    if (!hasMore && !_hasTaskContent(own)) return null;
+    if (hasMore) own.more = more;
+    return own;
+  }
+
   function _baseOf(layerId) {
     return String(layerId || '').split('@')[0];
   }
@@ -177,6 +241,7 @@
       const raw = Array.isArray(doc.dates) ? Array.from(new Set(doc.dates)) : [];
       return raw
         .filter(d => {
+          if (doc.createdOn && d < doc.createdOn)  return false;
           if (opts.fromDate && d < opts.fromDate) return false;
           if (hasCeiling && d > ceiling)          return false;
           return true;
@@ -188,7 +253,9 @@
     if (!startDate) return [];
 
     const candidateFloor = opts.fromDate || startDate;
-    const floor = candidateFloor > startDate ? candidateFloor : startDate;
+    let floor = candidateFloor > startDate ? candidateFloor : startDate;
+    // Days before the task existed could never have been done.
+    if (doc.createdOn && doc.createdOn > floor) floor = doc.createdOn;
 
     const endDate = doc.endDate || null;
 
@@ -465,6 +532,15 @@
       dateSubjects,
       durationMs,
       _merged:      true,
+      _tasks:       list.map(d => ({      // every active task, in the order sessions are taken
+        id:           d._docId,
+        title:        d.title || '',
+        message:      d.message || '',
+        examClass:    _classKey(d.examClass),
+        dates:        d.dates,
+        dateSubjects: d.dateSubjects,
+        isRecurring:  !!d._isRecurring,
+      })),
       _layerIds:    layerIds,     // date -> [task doc ids that apply that day]
       _pendingIds:  pendingIds,   // date -> id of the task doc to do next (null when all done)
       _doneDates:   doneDates,    // date -> true when every layer is completed
@@ -491,6 +567,7 @@
       dates.find(d => d > today && !done[d]) || '',
       cfg.taskPeriod ? cfg.taskPeriod.session + '|' + cfg.taskPeriod.term : '',
       cfg.taskExamClass || '',
+      (cfg._layerIds || {})[today] || [],
     ]);
   }
 
@@ -498,20 +575,20 @@
     ids = ids || _lastIds || {};
 
     function expand(doc, id) {
-      if (!doc) return null;
-      return _expandTaskDoc(doc, id);
+      return _tasksInDoc(id, doc).map(t => _expandTaskDoc(t.data, t.id));
     }
 
     // Most specific first. A one-off doc is listed before the recurring doc
-    // of the same scope because it is the more deliberate instruction.
-    const ordered = [
+    // of the same scope because it is the more deliberate instruction. Tasks
+    // that share a document are taken in the order they were created.
+    const ordered = [].concat(
       expand(docs.student,       ids.student),
       expand(docs.weeklyStudent, ids.weeklyStudent),
       expand(docs.class,         ids.class),
       expand(docs.weeklyClass,   ids.weeklyClass),
       expand(docs.global,        ids.global),
-      expand(docs.weekly,        ids.weekly),
-    ].filter(d => d && d.active === true);
+      expand(docs.weekly,        ids.weekly)
+    ).filter(d => d && d.active === true);
 
     const resolved = ordered.length > 0 ? _mergeTaskDocs(ordered) : { active: false };
 
@@ -669,6 +746,12 @@
     ]);
   }
 
+  function _shortDay(dateStr, withMonth) {
+    const opts = { weekday: 'short', day: 'numeric' };
+    if (withMonth) opts.month = 'short';
+    return _parseLocalDate(dateStr).toLocaleDateString('en-GB', opts);
+  }
+
   function renderTasksHTML() {
     const container = document.getElementById('tasksContainer');
     if (!container) return;
@@ -687,8 +770,7 @@
       : allDates.filter(d => d <= todayStr);
 
     // A date is done only when every task that applies that day is completed.
-    const completed    = currentTask._doneDates || studentData.coachingCompleted || {};
-    const isRecurring  = !!(currentTask._isRecurring || currentTask._isWeekly);
+    const completed = currentTask._doneDates || studentData.coachingCompleted || {};
 
     const totalPast   = pastDates.length;
     const totalDone   = pastDates.filter(d => completed[d]).length;
@@ -707,153 +789,133 @@
 
     if (displayDates.length === 0) { container.innerHTML = ''; return; }
 
+    const layerIds = currentTask._layerIds || {};
+    const isDoneOn = (taskId, dateStr) => _layerDone(studentData, dateStr, taskId, todayStr);
+
+    // The tasks that have at least one session in the days being shown,
+    // in the order of their first day.
+    const tasks = (currentTask._tasks || [])
+      .map(t => Object.assign({}, t, { shown: displayDates.filter(d => (layerIds[d] || []).indexOf(t.id) !== -1) }))
+      .filter(t => t.shown.length > 0)
+      .sort((a, b) => (a.shown[0] < b.shown[0] ? -1 : a.shown[0] > b.shown[0] ? 1 : 0));
+    const several   = tasks.length > 1;
+    const taskById  = {};
+    tasks.forEach(t => { taskById[t.id] = t; });
+    const weekLabel = weekDates.length > 0 ? 'This Week' : 'Sessions';
+
     let weekDoneCount   = 0;
     let weekMissedCount = 0;
 
     const datesHTML = displayDates.map(dateStr => {
-      const parts     = dateStr.split('-');
-      const date      = new Date(+parts[0], +parts[1] - 1, +parts[2]);
-      const formatted = date.toLocaleDateString('en-GB', {
+      const formatted = _parseLocalDate(dateStr).toLocaleDateString('en-GB', {
         weekday: 'short', day: 'numeric', month: 'short',
       });
 
       const isDone   = !!completed[dateStr];
       const isPast   = dateStr < todayStr;
       const isToday  = dateStr === todayStr;
-      const isFuture = dateStr > todayStr;
       const isMissed = isPast && !isDone;
 
       if (isDone)        weekDoneCount++;
       else if (isMissed) weekMissedCount++;
 
-      const subjects = _resolveSubjectsForDate(currentTask, dateStr);
-      const subjNote = subjects.length > 0
-        ? '<p style="font-size:.625rem;color:var(--brand-text);margin-top:4px;font-weight:600;line-height:1.4;">' +
-          _esc(_joinList(subjects)) + '</p>'
-        : '';
-
-      const dayExamClass = (currentTask.examClasses || {})[dateStr];
-      const classNote = dayExamClass
-        ? '<p style="font-size:.625rem;color:var(--text-tertiary);margin-top:2px;font-weight:600;line-height:1.4;">' +
-          _esc(_classLabel(dayExamClass)) + ' exam</p>'
-        : '';
-
-      // More than one task applies that day (for example an individual task
-      // plus the class task): show how far through them the student is.
-      const dayLayers = ((currentTask._layerIds || {})[dateStr]) || [];
-      const dayDoneN  = dayLayers.filter(id => _layerDone(studentData, dateStr, id, todayStr)).length;
+      const dayLayers = layerIds[dateStr] || [];
+      const dayDoneN  = dayLayers.filter(id => isDoneOn(id, dateStr)).length;
       const multiNote = dayLayers.length > 1 && !isDone && (isToday || isMissed)
         ? ' · ' + dayDoneN + '/' + dayLayers.length : '';
 
-      let bgColor, borderColor, iconColor, iconName, labelText, labelColor;
+      let state, iconName, labelText;
+      if (isDone)        { state = 'done';     iconName = 'Check';  labelText = 'Done'; }
+      else if (isMissed) { state = 'missed';   iconName = 'X';      labelText = 'Missed' + multiNote; }
+      else if (isToday)  { state = 'today';    iconName = 'Circle'; labelText = 'Today' + multiNote; }
+      else               { state = 'upcoming'; iconName = 'Minus';  labelText = 'Upcoming'; }
 
-      if (isDone) {
-        bgColor = 'var(--success-bg)'; borderColor = 'var(--success-border)';
-        iconColor = 'var(--success)'; iconName = 'Check'; labelText = 'Done';
-        labelColor = 'var(--success-text)';
-      } else if (isMissed) {
-        bgColor = 'var(--danger-bg)'; borderColor = 'var(--danger)';
-        iconColor = 'var(--danger)'; iconName = 'X'; labelText = 'Missed' + multiNote;
-        labelColor = 'var(--danger)';
-      } else if (isToday) {
-        bgColor = 'var(--warning-bg)'; borderColor = 'var(--warning)';
-        iconColor = 'var(--warning)'; iconName = 'Circle'; labelText = 'Today' + multiNote;
-        labelColor = 'var(--warning-text)';
-      } else if (isFuture) {
-        bgColor = 'var(--surface)'; borderColor = 'var(--border)';
-        iconColor = 'var(--border-medium)'; iconName = 'Minus'; labelText = 'Upcoming';
-        labelColor = 'var(--text-disabled)';
-      } else {
-        bgColor = 'var(--surface)'; borderColor = 'var(--border)';
-        iconColor = 'var(--border-medium)'; iconName = 'Minus'; labelText = '–';
-        labelColor = 'var(--text-disabled)';
-      }
+      // One row per thing to sit that day: which task (when there are
+      // several this week), its subjects and the class whose exam it uses.
+      const rows = dayLayers.map(id => {
+        const t = taskById[id];
+        if (!t) return '';
+        const subjects = _resolveSubjectsForDate(t, dateStr);
+        const ownClass = _classKey(studentData.class);
+        const parts = [];
+        if (several) {
+          const mark = dayLayers.length > 1 && isDoneOn(id, dateStr) ? '✓ ' : '';
+          parts.push('<span class="vtx-day__task">' + mark + _esc(t.title || 'Task') + '</span>');
+        }
+        if (subjects.length) parts.push('<span class="vtx-day__subj">' + _esc(_joinList(subjects)) + '</span>');
+        if (t.examClass && t.examClass !== ownClass) {
+          parts.push('<span class="vtx-day__class">' + _esc(_classLabel(t.examClass)) + ' exam</span>');
+        }
+        return parts.length ? '<li>' + parts.join('') + '</li>' : '';
+      }).join('');
 
-      return `<div style="background:${bgColor};border:1.5px solid ${borderColor};` +
-        `border-radius:8px;padding:.625rem .875rem;text-align:center;">` +
-        `<p style="font-size:.8125rem;font-weight:500;color:var(--text-secondary);">${_esc(formatted)}</p>` +
-        `<p style="margin-top:4px;display:flex;justify-content:center;color:${iconColor};">${_icon(iconName, 20)}</p>` +
-        `<p style="font-size:.6875rem;color:${labelColor};margin-top:2px;font-weight:600;">${labelText}</p>` +
-        subjNote +
-        classNote +
-        `</div>`;
+      return '<div class="vtx-day is-' + state + (isToday ? ' is-current' : '') + '">' +
+        '<p class="vtx-day__date">' + _esc(formatted) + '</p>' +
+        '<p class="vtx-day__icon">' + _icon(iconName, 20) + '</p>' +
+        '<p class="vtx-day__label">' + labelText + '</p>' +
+        (rows ? '<ul class="vtx-day__list">' + rows + '</ul>' : '') +
+        '</div>';
     }).join('');
 
-    const historyBadge = isRecurring && totalPast > displayDates.filter(d => d <= todayStr).length
-      ? `<div style="margin-top:.75rem;padding:.5rem .875rem;border-radius:6px;` +
-        `background:var(--surface-muted);border:1px solid var(--border);` +
-        `display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.5rem;">` +
-        `<span style="font-size:.75rem;color:var(--text-tertiary);">All-time history</span>` +
-        `<div style="display:flex;gap:.75rem;align-items:center;">` +
-        `<span style="font-size:.75rem;font-weight:700;color:var(--success);display:inline-flex;align-items:center;gap:3px;">${_icon('Check', 13)} ${totalDone} done</span>` +
-        (totalMissed > 0
-          ? `<span style="font-size:.75rem;font-weight:700;color:var(--danger);display:inline-flex;align-items:center;gap:3px;">${_icon('X', 13)} ${totalMissed} missed</span>`
-          : '') +
-        `<span style="font-size:.75rem;color:var(--text-disabled);">${totalPast} total</span>` +
-        `</div></div>`
+    const recurringBadge =
+      '<span class="vtx-tasks__badge">' + _icon('ArrowsClockwise', 11) + ' Recurring</span>';
+
+    const messageHTML = text =>
+      '<p class="vtx-tasks__msg">' + _esc(text).replace(/\n/g, '<br>') + '</p>';
+
+    let title, intro;
+    if (several) {
+      title = weekDates.length > 0 ? 'This week\u2019s tasks' : 'Your tasks';
+      intro = '<ul class="vtx-tasks__list">' + tasks.map(t => {
+        const done = t.shown.filter(d => isDoneOn(t.id, d)).length;
+        return '<li class="vtx-tasks__item">' +
+          '<div class="vtx-tasks__itemhead">' +
+          '<h4>' + _esc(t.title || 'Task') + '</h4>' +
+          (t.isRecurring ? recurringBadge : '') +
+          '<span class="vtx-tasks__count">' + done + '/' + t.shown.length + ' done</span>' +
+          '</div>' +
+          '<p class="vtx-tasks__days">' + _esc(t.shown.map(d => _shortDay(d, weekDates.length === 0)).join(' · ')) + '</p>' +
+          (t.message ? messageHTML(t.message) : '') +
+          '</li>';
+      }).join('') + '</ul>';
+    } else {
+      const only = tasks[0] || currentTask;
+      title = only.title || 'Coaching Tasks';
+      intro = messageHTML(only.message || 'Complete the tests on these dates!');
+    }
+
+    const historyBadge = totalPast > displayDates.filter(d => d <= todayStr).length
+      ? '<div class="vtx-tasks__history"><span>All-time history</span><div>' +
+        '<span class="is-done">' + _icon('Check', 13) + ' ' + totalDone + ' done</span>' +
+        (totalMissed > 0 ? '<span class="is-missed">' + _icon('X', 13) + ' ' + totalMissed + ' missed</span>' : '') +
+        '<span>' + totalPast + ' total</span></div></div>'
       : '';
 
-    const pastThisWeek   = displayDates.filter(d => d <= todayStr).length;
-    const allSessionsThisWeekDone =
-      displayDates.length > 0 &&
-      displayDates.every(d => !!completed[d]);
-
-    const allFutureThisWeek = displayDates.every(d => d > todayStr);
+    const pastThisWeek = displayDates.filter(d => d <= todayStr).length;
+    const allSessionsThisWeekDone = displayDates.every(d => !!completed[d]);
+    const allFutureThisWeek       = displayDates.every(d => d > todayStr);
 
     const statusBadge = allSessionsThisWeekDone && !allFutureThisWeek
-      ? `<div style="margin-top:.75rem;padding:.875rem 1rem;border-radius:8px;` +
-        `background:var(--success-bg);border:1px solid var(--success-border);text-align:center;">` +
-        `<p style="font-size:.9375rem;font-weight:700;color:var(--success-text);display:inline-flex;align-items:center;gap:.375rem;">` +
-        `${_icon('Confetti', 18)} This week: all done!</p>` +
-        `</div>`
+      ? '<div class="vtx-tasks__status is-done"><p>' + _icon('Confetti', 18) + ' This week: all done!</p></div>'
       : weekMissedCount > 0
-        ? `<div style="margin-top:.75rem;padding:.75rem 1rem;border-radius:8px;` +
-          `background:var(--danger-bg);border:1px solid var(--danger);text-align:center;">` +
-          `<p style="font-size:.875rem;font-weight:700;color:var(--danger);">` +
-          `${weekDoneCount}/${pastThisWeek} done this week — ${weekMissedCount} missed. Keep going!</p>` +
-          `</div>`
+        ? '<div class="vtx-tasks__status is-missed"><p>' +
+          weekDoneCount + '/' + pastThisWeek + ' done this week — ' + weekMissedCount + ' missed. Keep going!</p></div>'
         : '';
 
-    const recurringBadge = isRecurring
-      ? `<span style="font-size:.6875rem;font-weight:700;padding:2px 9px;border-radius:99px;` +
-        `background:var(--brand-bg);color:var(--brand-text);` +
-        `border:1px solid var(--brand-border);margin-left:.5rem;` +
-        `display:inline-flex;align-items:center;gap:4px;">${_icon('ArrowsClockwise', 11)} Recurring</span>`
-      : '';
-
-    const messageSafe = _esc(currentTask.message || 'Complete the tests on these dates!')
-      .replace(/\n\n/g, '</p><p style="font-size:.8125rem;color:var(--text-secondary);line-height:1.7;margin-bottom:.75rem;">')
-      .replace(/\n/g, '<br>');
-
-    const weekLabel = weekDates.length > 0 ? 'This Week' : 'Sessions';
-
     container.innerHTML =
-      `<div style="background:var(--brand-bg);border:1px solid var(--brand-border);` +
-      `border-radius:12px;padding:1.25rem;margin-bottom:1.25rem;">` +
-
-      `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:.75rem;">` +
-      `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:.375rem;">` +
-      `<h3 style="font-size:1rem;font-weight:700;color:var(--brand-text);">` +
-      _esc(currentTask.title || 'Coaching Tasks') + `</h3>` +
-      recurringBadge +
-      `</div>` +
-      `<span style="font-size:.6875rem;font-weight:600;color:var(--brand-text);` +
-      `background:var(--bg-base);border:1px solid var(--brand-border);` +
-      `border-radius:99px;padding:2px 10px;flex-shrink:0;">${totalDone}/${totalPast} all-time</span>` +
-      `</div>` +
-
-      `<p style="font-size:.8125rem;color:var(--text-secondary);line-height:1.7;margin-bottom:1rem;">` +
-      messageSafe + `</p>` +
-
-      `<p style="font-size:.6875rem;font-weight:700;color:var(--brand-text);` +
-      `text-transform:uppercase;letter-spacing:.04em;margin-bottom:.5rem;">${weekLabel}</p>` +
-
-      `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:.5rem;">` +
-      datesHTML + `</div>` +
-
+      '<div class="vtx-tasks">' +
+      '<div class="vtx-tasks__head">' +
+      '<div class="vtx-tasks__title"><h3>' + _esc(title) + '</h3>' +
+      (!several && tasks[0] && tasks[0].isRecurring ? recurringBadge : '') +
+      '</div>' +
+      '<span class="vtx-tasks__total">' + totalDone + '/' + totalPast + ' all-time</span>' +
+      '</div>' +
+      intro +
+      '<p class="vtx-tasks__label">' + weekLabel + '</p>' +
+      '<div class="vtx-tasks__grid">' + datesHTML + '</div>' +
       statusBadge +
       historyBadge +
-      `</div>`;
+      '</div>';
   }
 
   function cancelListeners() {
@@ -885,6 +947,11 @@
     refresh,
     layerDone: _layerDone,
     layerIdOf: _layerIdOf,
+    tasksInDoc: _tasksInDoc,
+    docWithTask: _docWithTask,
+    parseTaskId: _parseTaskId,
+    targetId: _targetId,
+    hasTaskContent: _hasTaskContent,
     cancelListeners,
     _localDateStr,
     _classDocId,
