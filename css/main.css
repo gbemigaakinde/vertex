@@ -2915,3 +2915,72 @@ button.tile-busy::after { content: ''; position: absolute; left: 0; bottom: 0; h
 }
 @keyframes tile-sheen { to { transform: translateX(120%); } }
 @media (prefers-reduced-motion: reduce) { .tile-busy .tile-ico::before, .tile-busy .tile-ico::after, button.tile-busy::after { animation: none; } }
+
+/* ============================================================
+   Student dashboard: tasks card ("This week")
+   ============================================================ */
+.vtx-tasks { background:var(--brand-bg); border:1px solid var(--brand-border); border-radius:12px; padding:1.25rem; margin-bottom:1.25rem; text-align:left; overflow-wrap:anywhere; }
+.vtx-tasks p, .vtx-tasks h3, .vtx-tasks h4, .vtx-tasks ul { margin:0; padding:0; }
+.vtx-tasks ul { list-style:none; }
+.vtx-tasks__head { display:flex; align-items:flex-start; justify-content:space-between; gap:.5rem; margin-bottom:.75rem; }
+.vtx-tasks__title { display:flex; align-items:center; flex-wrap:wrap; gap:.375rem; min-width:0; }
+.vtx-tasks__title h3 { font-size:1rem; font-weight:700; color:var(--brand-text); }
+.vtx-tasks__total { font-size:.6875rem; font-weight:600; color:var(--brand-text); background:var(--bg-base); border:1px solid var(--brand-border); border-radius:99px; padding:2px 10px; flex-shrink:0; white-space:nowrap; }
+.vtx-tasks__badge { font-size:.6875rem; font-weight:700; padding:2px 9px; border-radius:99px; background:var(--brand-bg); color:var(--brand-text); border:1px solid var(--brand-border); display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.vtx-tasks .vtx-tasks__msg { font-size:.8125rem; color:var(--text-secondary); line-height:1.7; margin-bottom:1rem; }
+.vtx-tasks ul.vtx-tasks__list { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap:.5rem; margin-bottom:1rem; }
+.vtx-tasks__item { background:var(--bg-base); border:1px solid var(--brand-border); border-radius:8px; padding:.625rem .875rem; }
+.vtx-tasks__itemhead { display:flex; align-items:center; flex-wrap:wrap; gap:.25rem .5rem; }
+.vtx-tasks__itemhead h4 { font-size:.875rem; font-weight:700; color:var(--text-primary, var(--text-1)); min-width:0; }
+.vtx-tasks__count { margin-left:auto; font-size:.6875rem; font-weight:700; color:var(--brand-text); white-space:nowrap; }
+.vtx-tasks .vtx-tasks__days { font-size:.75rem; font-weight:600; color:var(--brand-text); margin-top:2px; }
+.vtx-tasks__item .vtx-tasks__msg { margin:.25rem 0 0; }
+.vtx-tasks .vtx-tasks__label { font-size:.6875rem; font-weight:700; color:var(--brand-text); text-transform:uppercase; letter-spacing:.04em; margin-bottom:.5rem; }
+.vtx-tasks__grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(7rem, 100%), 1fr)); gap:.5rem; }
+.vtx-day { min-width:0; background:var(--surface); border:1.5px solid var(--border); border-radius:8px; padding:.625rem .5rem; text-align:center; }
+.vtx-day.is-done   { background:var(--success-bg); border-color:var(--success-border); }
+.vtx-day.is-missed { background:var(--danger-bg);  border-color:var(--danger); }
+.vtx-day.is-today  { background:var(--warning-bg); border-color:var(--warning); }
+.vtx-day.is-current { box-shadow:0 0 0 2px var(--brand-border); }
+.vtx-tasks .vtx-day__date { font-size:.8125rem; font-weight:500; color:var(--text-secondary); }
+.vtx-tasks .vtx-day__icon { margin-top:4px; display:flex; justify-content:center; color:var(--border-medium); }
+.vtx-tasks .vtx-day__label { font-size:.6875rem; font-weight:600; margin-top:2px; color:var(--text-disabled); }
+.vtx-day.is-done .vtx-day__icon { color:var(--success); }
+.vtx-day.is-done .vtx-day__label { color:var(--success-text); }
+.vtx-day.is-missed .vtx-day__icon, .vtx-day.is-missed .vtx-day__label { color:var(--danger); }
+.vtx-day.is-today .vtx-day__icon { color:var(--warning); }
+.vtx-day.is-today .vtx-day__label { color:var(--warning-text); }
+.vtx-day__list li { margin-top:6px; padding-top:6px; border-top:1px solid var(--border); line-height:1.4; font-size:.6875rem; }
+.vtx-day__list span { display:block; }
+.vtx-day__task { font-weight:700; color:var(--text-secondary); }
+.vtx-day__subj { font-weight:600; color:var(--brand-text); }
+.vtx-day__class { font-weight:600; color:var(--text-tertiary); }
+.vtx-tasks__status { margin-top:.75rem; padding:.75rem 1rem; border-radius:8px; text-align:center; font-weight:700; }
+.vtx-tasks__status p { display:inline-flex; align-items:center; gap:.375rem; font-size:.875rem; }
+.vtx-tasks__status.is-done { background:var(--success-bg); border:1px solid var(--success-border); color:var(--success-text); }
+.vtx-tasks__status.is-missed { background:var(--danger-bg); border:1px solid var(--danger); color:var(--danger); }
+.vtx-tasks__history { margin-top:.75rem; padding:.5rem .875rem; border-radius:6px; background:var(--surface-muted); border:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem; font-size:.75rem; color:var(--text-tertiary); }
+.vtx-tasks__history div { display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; }
+.vtx-tasks__history span span, .vtx-tasks__history div span { display:inline-flex; align-items:center; gap:3px; }
+.vtx-tasks__history .is-done { font-weight:700; color:var(--success); }
+.vtx-tasks__history .is-missed { font-weight:700; color:var(--danger); }
+@media (max-width:420px) { .vtx-tasks { padding:.875rem; } .vtx-tasks__grid { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+
+/* Teacher task list: finished tasks are folded away */
+.vtx-old-tasks > summary { cursor:pointer; font-size:var(--text-xs); font-weight:700; color:var(--text-3); padding:.5rem 0; }
+.vtx-old-tasks > div { display:flex; flex-direction:column; gap:.375rem; }
+
+/* `.btn` forces display:inline-flex, which also un-hid buttons the app had
+   hidden (e.g. "Cancel" on the task form when nothing is being edited). */
+.btn[style*="display:none"], .btn[style*="display: none"] { display: none !important; }
+
+/* Teacher progress table: stack each student on narrow phones so the
+   day-by-day marks are not pushed off the side of the screen. */
+@media (max-width:560px) {
+  .vtx-prog { display:block; min-width:0 !important; }
+  .vtx-prog thead { display:none; }
+  .vtx-prog tbody { display:block; }
+  .vtx-prog tr { display:grid; grid-template-columns:minmax(0,1fr) auto; }
+  .vtx-prog td { border-right:0 !important; min-width:0; white-space:normal !important; overflow-wrap:anywhere; }
+  .vtx-prog td:last-child { grid-column:1 / -1; }
+}
