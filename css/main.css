@@ -2927,7 +2927,13 @@ button.tile-busy::after { content: ''; position: absolute; left: 0; bottom: 0; h
 .vtx-tasks__title h3 { font-size:1rem; font-weight:700; color:var(--brand-text); }
 .vtx-tasks__total { font-size:.6875rem; font-weight:600; color:var(--brand-text); background:var(--bg-base); border:1px solid var(--brand-border); border-radius:99px; padding:2px 10px; flex-shrink:0; white-space:nowrap; }
 .vtx-tasks__badge { font-size:.6875rem; font-weight:700; padding:2px 9px; border-radius:99px; background:var(--brand-bg); color:var(--brand-text); border:1px solid var(--brand-border); display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
-.vtx-tasks__intro { display:grid; gap:.5rem; margin-bottom:1rem; }
+.vtx-tasks__intro { margin-bottom:1rem; }
+.vtx-tasks ul.vtx-tasks__list { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap:.5rem; margin-bottom:1rem; }
+.vtx-tasks__item { background:var(--bg-base); border:1px solid var(--brand-border); border-radius:8px; padding:.625rem .875rem; }
+.vtx-tasks__itemhead { display:flex; align-items:center; flex-wrap:wrap; gap:.25rem .5rem; margin-bottom:.25rem; }
+.vtx-tasks__itemhead h4 { flex-basis:100%; font-size:.875rem; font-weight:700; color:var(--text-primary, var(--text-1)); }
+.vtx-tasks__days { font-size:.75rem; font-weight:600; color:var(--brand-text); }
+.vtx-tasks__count { margin-left:auto; font-size:.6875rem; font-weight:700; color:var(--brand-text); white-space:nowrap; }
 .vtx-tasks .vtx-tasks__msg { font-size:.8125rem; color:var(--text-secondary); line-height:1.7; }
 .vtx-tasks .vtx-tasks__label { font-size:.6875rem; font-weight:700; color:var(--brand-text); text-transform:uppercase; letter-spacing:.04em; margin-bottom:.5rem; }
 .vtx-tasks__grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(7rem, 100%), 1fr)); gap:.5rem; }
@@ -2944,9 +2950,11 @@ button.tile-busy::after { content: ''; position: absolute; left: 0; bottom: 0; h
 .vtx-day.is-missed .vtx-day__icon, .vtx-day.is-missed .vtx-day__label { color:var(--danger); }
 .vtx-day.is-today .vtx-day__icon { color:var(--warning); }
 .vtx-day.is-today .vtx-day__label { color:var(--warning-text); }
-.vtx-tasks .vtx-day__subj, .vtx-tasks .vtx-day__class { margin-top:6px; padding-top:6px; border-top:1px solid var(--border); font-size:.6875rem; font-weight:600; line-height:1.4; color:var(--brand-text); }
-.vtx-tasks .vtx-day__class { color:var(--text-tertiary); }
-.vtx-tasks .vtx-day__subj + .vtx-day__class { margin-top:2px; padding-top:0; border-top:0; }
+.vtx-tasks .vtx-day__task, .vtx-tasks .vtx-day__subj, .vtx-tasks .vtx-day__class { font-size:.6875rem; font-weight:600; line-height:1.4; color:var(--brand-text); }
+.vtx-tasks .vtx-day__task { font-weight:700; color:var(--text-secondary); }
+.vtx-tasks .vtx-day__class { color:var(--text-tertiary); margin-top:2px; }
+/* A divider above the first detail line of a day box */
+.vtx-tasks .vtx-day__label + p { margin-top:6px; padding-top:6px; border-top:1px solid var(--border); }
 .vtx-tasks__status { margin-top:.75rem; padding:.75rem 1rem; border-radius:8px; text-align:center; font-weight:700; }
 .vtx-tasks__status p { display:inline-flex; align-items:center; gap:.375rem; font-size:.875rem; }
 .vtx-tasks__status.is-done { background:var(--success-bg); border:1px solid var(--success-border); color:var(--success-text); }
