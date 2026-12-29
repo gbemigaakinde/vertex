@@ -397,6 +397,8 @@ function _injectTeacherNavStyles() {
       background: var(--danger-subtle);
     }
 
+    .vtx-td-passkey:hover { color: var(--accent); border-color: var(--accent-border, var(--border)); background: var(--accent-subtle); }
+
     /* ── Nav strip ── */
     .vtx-td-navwrap {
       position: relative;
@@ -891,6 +893,8 @@ function renderTeacherDashboard() {
             <span class="vtx-td-brand-role">Administrator</span>
           </div>
         </div>
+        <div style="display:flex;gap:.5rem;align-items:center;">
+        <button class="vtx-td-signout vtx-td-passkey" onclick="Passkeys.openManager()">Passkey</button>
         <button class="vtx-td-signout" onclick="Teacher.logout()">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -900,6 +904,7 @@ function renderTeacherDashboard() {
           </svg>
           Sign out
         </button>
+        </div>
       </div>
 
       <!-- Nav strip -->

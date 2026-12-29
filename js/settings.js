@@ -371,11 +371,22 @@
       '<div style="margin-top:.75rem;"><button class="vs-btn" data-act="signout">Sign out</button></div>';
   }
 
+  var _pkHost = null;
+  function _securityHtml() {
+    return window.Passkeys ? '<p class="vs-h">Sign-in and security</p><div id="vsPasskeys"></div>' : '';
+  }
+
   function _render() {
     var body = document.getElementById('vsBody');
     if (!body) return;
     var top = body.scrollTop;
-    body.innerHTML = _alertsHtml() + _deviceHtml() + _liveHtml() + _subjectsHtml() + _accountHtml();
+    body.innerHTML = _alertsHtml() + _deviceHtml() + _liveHtml() + _subjectsHtml() + _securityHtml() + _accountHtml();
+    // The passkey list is one element that survives redraws, so it is only fetched once per visit.
+    var slot = document.getElementById('vsPasskeys');
+    if (slot && window.Passkeys) {
+      if (!_pkHost) { _pkHost = document.createElement('div'); Passkeys.mount(_pkHost); }
+      slot.appendChild(_pkHost);
+    }
     body.scrollTop = top;
   }
 
@@ -568,6 +579,7 @@
     if (!_uid()) return;
     _injectStyles();
     _s = null;
+    _pkHost = null;
 
     var m = document.createElement('div');
     m.id = MODAL_ID;

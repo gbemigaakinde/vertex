@@ -138,6 +138,8 @@
               Sign In
             </button>
 
+            ${window.Passkeys ? Passkeys.loginButtonHtml() : ''}
+
             <div id="loginAdmnoHint" style="display:none;margin-top:var(--sp-3);
                  padding:.625rem .875rem;background:var(--info-subtle);
                  border:1px solid var(--info-border);border-radius:var(--r-md);
@@ -829,6 +831,7 @@
     sendReset,
     describeError,
     _setLoginMode,
+    fieldError: _fieldError,
   };
 
 })();
