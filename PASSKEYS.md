@@ -34,6 +34,8 @@ The `FIREBASE_CLIENT_EMAIL` service account must be able to read Auth users
 
 ## Behaviour worth knowing
 
+- Tapping the button for an account with no passkey on this website shows setup steps (no device prompt), then offers setup right after the password sign-in.
+- `login/start` therefore returns `enrolled`. Trade-off: someone who types an email can learn whether it has a passkey. It is rate limited, and unknown accounts answer the same as accounts without one.
 - Adding or removing a passkey needs a sign-in from the last 5 minutes (the app asks for the password).
 - A password reset or change switches off that account's passkeys; set them up again.
 - Disabled, deleted, pending and removed accounts cannot sign in with a passkey.

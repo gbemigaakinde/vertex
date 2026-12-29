@@ -305,7 +305,9 @@ const ROUTES = {
     const options = await generateAuthenticationOptions({
       rpID: cfg.rpID, userVerification: 'required', allowCredentials: allow, timeout: CHALLENGE_TTL_MS,
     });
-    return { challengeId: await saveChallenge(env, 'login', options.challenge, have.length ? acct.uid : ''), options };
+    // `enrolled` lets the sign-in page explain how to set it up, instead of opening a device prompt
+    // that cannot succeed. It is the same "false" for unknown accounts and accounts without a passkey.
+    return { challengeId: await saveChallenge(env, 'login', options.challenge, have.length ? acct.uid : ''), options, enrolled: have.length > 0 };
   },
 
   async 'login/finish'({ env, cfg, body }) {
