@@ -18,8 +18,8 @@
      passkeyChallenges/{challengeId}   single-use, expires in 3 minutes
 
    Settings:
-     PASSKEY_RP_ID     the site's domain, e.g. vertex-tutorial.vercel.app
-     PASSKEY_ORIGINS   allowed origins, comma separated
+     PASSKEY_ORIGINS   the site address(es) allowed, comma separated. Each passkey
+                       belongs to the domain it was created on.
      PASSKEY_SECRET    (secret) long random string; seals each passkey record
      FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY, TEACHER_UID  (already set)
    ============================================================ */
@@ -73,14 +73,13 @@ const sealOf = (env, id, r) => hmac(env, ['passkey-v1', id, r.uid, r.publicKey, 
 
 /* ── configuration ─────────────────────────────────────────── */
 function config(env) {
-  const rpID = String(env.PASSKEY_RP_ID || '').trim();
   const origins = String(env.PASSKEY_ORIGINS || '').split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
-  if (!rpID || !origins.length || String(env.PASSKEY_SECRET || '').length < 32 ||
+  if (!origins.length || String(env.PASSKEY_SECRET || '').length < 32 ||
       !env.FIREBASE_CLIENT_EMAIL || !env.FIREBASE_PRIVATE_KEY) {
-    console.error('[passkey] not configured: need PASSKEY_RP_ID, PASSKEY_ORIGINS, PASSKEY_SECRET (32+ characters), FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY');
+    console.error('[passkey] not configured: need PASSKEY_ORIGINS, PASSKEY_SECRET (32+ characters), FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY');
     throw new Refuse(503, 'not-configured', 'Passkey sign-in is not set up yet. Please use your password.');
   }
-  return { rpID, origins };
+  return { origins };
 }
 
 /* ── abuse protection ──────────────────────────────────────── */
@@ -246,7 +245,7 @@ const ROUTES = {
       userName: me.email || me.uid, userDisplayName: me.email || 'Vertex user',
       userID: enc.encode(me.uid),
       attestationType: 'none',
-      excludeCredentials: have.map(p => ({ id: p._id, transports: p.transports })),
+      excludeCredentials: have.filter(p => p.rpId === cfg.rpID).map(p => ({ id: p._id, transports: p.transports })),
       authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
       timeout: CHALLENGE_TTL_MS,
     });
@@ -264,7 +263,7 @@ const ROUTES = {
     try {
       result = await verifyRegistrationResponse({
         response: body.response, expectedChallenge: ch.challenge,
-        expectedOrigin: cfg.origins, expectedRPID: cfg.rpID, requireUserVerification: true,
+        expectedOrigin: cfg.origin, expectedRPID: cfg.rpID, requireUserVerification: true,
       });
     } catch (e) { console.warn('[passkey] registration rejected:', e.message); result = null; }
     if (!result || !result.verified) throw new Refuse(400, 'verify-failed', 'We could not confirm that passkey. Please try again.');
@@ -325,7 +324,7 @@ const ROUTES = {
     try {
       result = await verifyAuthenticationResponse({
         response: body.response, expectedChallenge: ch.challenge,
-        expectedOrigin: cfg.origins, expectedRPID: cfg.rpID, requireUserVerification: true,
+        expectedOrigin: cfg.origin, expectedRPID: cfg.rpID, requireUserVerification: true,
         credential: { id, publicKey: fromB64url(rec.publicKey), counter: rec.counter, transports: rec.transports },
       });
     } catch (e) { console.warn('[passkey] login rejected:', e.message); result = null; }
@@ -361,7 +360,7 @@ const ROUTES = {
     const me = await signedIn(env, request, false);
     await limit(env, 'PASSKEY_IP_RATE', 'list:' + me.uid);
     const list = (await passkeysOf(env, me.uid)).sort((a, b) => b.createdAt - a.createdAt);
-    return { passkeys: list.map(p => ({ id: p._id, deviceName: p.deviceName, createdAt: p.createdAt, lastUsedAt: p.lastUsedAt, backedUp: p.backedUp })) };
+    return { passkeys: list.map(p => ({ id: p._id, deviceName: p.deviceName, createdAt: p.createdAt, lastUsedAt: p.lastUsedAt, backedUp: p.backedUp, domain: p.rpId })) };
   },
 
   async remove({ env, request, body }) {
@@ -384,7 +383,11 @@ export async function handlePasskey(request, url, env) {
     const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
     await limit(env, 'PASSKEY_IP_RATE', ip);
     const cfg = config(env);
-    if (cfg.origins.indexOf(request.headers.get('Origin')) === -1) throw new Refuse(403, 'bad-origin', 'This website address is not allowed to use passkeys.');
+    const origin = request.headers.get('Origin');
+    if (cfg.origins.indexOf(origin) === -1) throw new Refuse(403, 'bad-origin', 'This website address is not allowed to use passkeys.');
+    // One passkey domain per allowed address. Only allow-listed origins get this far.
+    cfg.origin = origin;
+    cfg.rpID = new URL(origin).hostname;
 
     const text = await request.text();
     if (text.length > MAX_BODY_CHARS) throw new Refuse(413, 'too-large', 'Request too large.');
