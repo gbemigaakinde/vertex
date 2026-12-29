@@ -11,9 +11,59 @@
   var MODAL_ID = 'vtxPasskeyModal';
   var RECENT_SECS = 4 * 60;          // a little under the Worker's 5 minutes
 
-  var ICON = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/>' +
-    '<path d="M9 9.5v1M15 9.5v1M12 9.5V13h-1M9 15.5c1.8 1.4 4.2 1.4 6 0"/></svg>';
+  /* ══════════════════════════════════════════════════════════
+     WHAT DOES THIS DEVICE CALL ITS UNLOCK?
+     No browser says which sensor is set up, so we only claim what we can know.
+  ══════════════════════════════════════════════════════════ */
+  var UNLOCK = {
+    faceid:  { name: 'Face ID',       button: 'Sign in with Face ID',       setup: 'Set up Face ID',       asks: 'Face ID or your iPhone passcode', icon: 'face' },
+    touchid: { name: 'Touch ID',      button: 'Sign in with Touch ID',      setup: 'Set up Touch ID',      asks: 'Touch ID or your passcode', icon: 'finger' },
+    ipad:    { name: 'Face ID or Touch ID', button: 'Sign in with Face ID or Touch ID', setup: 'Set up Face ID or Touch ID', asks: 'Face ID, Touch ID or your passcode', icon: 'face' },
+    mac:     { name: 'Touch ID',      button: 'Sign in with Touch ID',      setup: 'Set up Touch ID',      asks: 'Touch ID or your Mac password', icon: 'finger' },
+    android: { name: 'Fingerprint or face', button: 'Sign in with fingerprint or face', setup: 'Set up fingerprint or face', asks: 'your fingerprint, face or screen lock', icon: 'finger' },
+    windows: { name: 'Windows Hello', button: 'Sign in with Windows Hello', setup: 'Set up Windows Hello', asks: 'your face, fingerprint or Windows PIN', icon: 'finger' },
+    passkey: { name: 'Passkey',       button: 'Sign in with a passkey',     setup: 'Set up a passkey',     asks: 'your screen lock, phone or security key', icon: 'key' }
+  };
+  var _noBuiltIn = false;   // true once the browser says this device has no built-in unlock
+
+  function platform() {
+    var ua = navigator.userAgent, touch = navigator.maxTouchPoints > 1;
+    var shortSide = Math.min(screen.width, screen.height), longSide = Math.max(screen.width, screen.height);
+    var isIPhone = /iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && touch && shortSide < 600);   // "desktop site" mode
+    if (isIPhone) return 'iphone';
+    if (/iPad/.test(ua) || (/Macintosh/.test(ua) && touch)) return 'ipad';
+    if (/Android/.test(ua)) return 'android';
+    if (/Windows/.test(ua)) return 'windows';
+    if (/Macintosh/.test(ua)) return 'mac';
+    if (/CrOS/.test(ua)) return 'chromeos';
+    // Android phone with "Desktop site" switched on calls itself Linux.
+    if (/Linux/.test(ua) && touch && shortSide && longSide < 1400 && window.matchMedia && matchMedia('(pointer: coarse)').matches) return 'android';
+    return 'other';
+  }
+  function unlock() {
+    if (_noBuiltIn) return UNLOCK.passkey;
+    var p = platform();
+    // iPhones with a Home button (SE, 8 and older) have a 16:9 screen and use Touch ID.
+    if (p === 'iphone') return Math.max(screen.width, screen.height) / Math.min(screen.width, screen.height) < 1.9 ? UNLOCK.touchid : UNLOCK.faceid;
+    return UNLOCK[p] || UNLOCK.passkey;
+  }
+
+  var SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0">';
+  var ICONS = {
+    face: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9.5v1M15 9.5v1M12 9.5V13h-1M9 15.5c1.8 1.4 4.2 1.4 6 0"/>',
+    finger: '<path d="M5 6.5a9 9 0 0 1 14 0M3.5 12a8.5 8.5 0 0 1 17 0c0 1.5 0 2.5-.3 4M7 19.5c.7-1.7 1-4 1-7.5a4 4 0 0 1 8 0c0 3-.2 6-1.2 8.5M12 12c0 4-.5 7-2 9.5"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>'
+  };
+  function icon() { return SVG + ICONS[unlock().icon] + '</svg>'; }
+
+  // Ask once, early. A PC without Windows Hello (for example) gets the plain "passkey" wording.
+  if (window.PublicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable) {
+    PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(function (yes) {
+      _noBuiltIn = !yes;
+      var btn = document.getElementById('pkLoginBtn');
+      if (btn && _noBuiltIn) btn.innerHTML = icon() + '<span>' + unlock().button + '</span>';
+    }).catch(function () {});
+  }
 
   function supported() {
     return !!(window.isSecureContext && window.PublicKeyCredential && window.SimpleWebAuthnBrowser &&
@@ -46,7 +96,7 @@
     if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return null;
     if (e && e.name === 'InvalidStateError') return 'This device already has a passkey for your account.';
     if (e && e.name === 'SecurityError') return 'Passkeys do not work on this website address. Please use your password.';
-    return 'Your device could not complete that. Make sure a screen lock (Face ID, fingerprint or PIN) is set up.';
+    return 'Your device could not complete that. Check that a screen lock is set up, then try again.';
   }
 
   /* ══════════════════════════════════════════════════════════
@@ -57,8 +107,8 @@
     return '<div id="pkLoginWrap">' +
       '<div aria-hidden="true" style="display:flex;align-items:center;gap:.75rem;margin:var(--sp-3) 0;color:var(--text-4);font-size:var(--text-xs);">' +
         '<span style="flex:1;height:1px;background:var(--border);"></span>or<span style="flex:1;height:1px;background:var(--border);"></span></div>' +
-      '<button type="button" id="pkLoginBtn" onclick="Passkeys.signIn()" class="btn bg-gray-500 w-full btn-lg">' +
-        ICON + '<span>Sign in with Face ID / Passkey</span></button>' +
+      '<button type="button" id="pkLoginBtn" onclick="Passkeys.signIn()" class="btn bg-gray-500 w-full btn-lg btn-shimmer">' +
+        icon() + '<span>' + unlock().button + '</span></button>' +
     '</div>';
   }
 
@@ -75,6 +125,7 @@
     if (!isAdmno && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value)) return Auth.fieldError(input.id, 'That email address does not look right.');
 
     var btn = document.getElementById('pkLoginBtn');
+    var signedIn = false;
     _signingIn = true;
     UI.setLoading(btn, true);
     try {
@@ -97,21 +148,25 @@
       } catch (e) {
         var msg = _deviceError(e);
         // Refused instantly (some iPhones need a fresh tap after a slow network): keep the options for that tap.
-        if (!msg && Date.now() - asked < 1000) { _ready = { email: email, start: start, at: Date.now() }; _toast('Tap the passkey button once more.'); }
-        else _toast(msg || 'Passkey sign-in was cancelled. If you have not set one up, sign in with your password first.', msg ? 'error' : 'info');
+        if (!msg && Date.now() - asked < 1000) { _ready = { email: email, start: start, at: Date.now() }; _toast('Tap the button once more.'); }
+        else _toast(msg || 'Sign-in was cancelled. If you have not set this up yet, sign in with your password first.', msg ? 'error' : 'info');
         return;
       }
 
       var done = await _api('login/finish', { challengeId: start.challengeId, response: response });
       if (window.AppState) AppState.cancelListener('schoolDropdown');
+      if (window.RememberLogin) RememberLogin.prepare(isAdmno ? 'admno' : 'email', isAdmno ? value.toUpperCase() : email, email);
       await window.fbAuth.signInWithCustomToken(done.token);
+      signedIn = true;
       // app.js takes over from here, with the same approval and profile checks as a password sign-in.
     } catch (e) {
       console.error('[passkey] sign-in failed:', e && e.code, e);
       _toast(e && e.code && String(e.code).indexOf('auth/') === 0 ? Auth.describeError(e, 'login-email') : e.message, 'error');
     } finally {
       _signingIn = false;
-      if (btn && btn.isConnected) UI.setLoading(btn, false);
+      // On success the button keeps shimmering until app.js swaps the screen (30s safety net).
+      var stop = function () { if (btn && btn.isConnected) UI.setLoading(btn, false); };
+      if (signedIn) setTimeout(stop, 30000); else stop();
     }
   }
 
@@ -166,14 +221,14 @@
       var html = '<div class="pk-card">';
       if (error) html += '<div class="pk-row"><p class="pk-sub" style="margin:0;">' + _esc(error) + '</p><button type="button" class="pk-link" data-pk="retry" style="color:var(--accent);">Retry</button></div>';
       else if (!list) html += '<div class="pk-row"><p class="pk-sub" style="margin:0;">Checking your passkeys…</p></div>';
-      else if (!list.length) html += '<div class="pk-row"><div><p class="pk-name">Passkey sign-in is off</p><p class="pk-sub">Sign in with your face, fingerprint or device PIN instead of typing your password. Your password still works.</p></div></div>';
+      else if (!list.length) html += '<div class="pk-row"><div><p class="pk-name">Quick sign-in is off</p><p class="pk-sub">Use ' + _esc(unlock().asks) + ' instead of typing your password. Your password still works.</p></div></div>';
       else html += list.map(function (p) {
         return '<div class="pk-row"><div><p class="pk-name">' + _esc(p.deviceName) + '</p><p class="pk-sub">For ' + _esc(p.domain) + '<br>Added ' + _date(p.createdAt) +
           (p.lastUsedAt ? ' · last used ' + _date(p.lastUsedAt) : '') + (p.backedUp ? ' · synced' : '') + '</p></div>' +
           '<button type="button" class="pk-link" data-pk="remove" data-id="' + _esc(p.id) + '" data-name="' + _esc(p.deviceName) + '">Remove</button></div>';
       }).join('');
       html += supported()
-        ? '<button type="button" class="pk-add" data-pk="add">' + ICON + '<span>' + (list && list.some(function (p) { return p.domain === location.hostname; }) ? 'Add another passkey' : 'Set up Face ID / Passkey') + '</span></button>'
+        ? '<button type="button" class="pk-add" data-pk="add">' + icon() + '<span>' + (list && list.some(function (p) { return p.domain === location.hostname; }) ? 'Add another passkey' : unlock().setup) + '</span></button>'
         : '<div class="pk-row" style="border-top:1px solid var(--border);"><p class="pk-sub" style="margin:0;">This browser does not support passkeys. Keep using your password.</p></div>';
       host.innerHTML = html + '</div>';
     }
@@ -268,8 +323,10 @@
   async function _addFlow(refresh) {
     try {
       if (!(await _confirmIdentity())) return;
-      var m = _modal('<h2 class="pk-title">Set up Face ID / Passkey</h2>' +
-        '<p class="pk-text">Your device will ask for your face, fingerprint or PIN. Vertex never receives them.<br><br>' +
+      var shared = window.RememberLogin && RememberLogin.list().some(function (a) { return a.uid !== window.fbAuth.currentUser.uid; });
+      var m = _modal('<h2 class="pk-title">' + unlock().setup + '</h2>' +
+        '<p class="pk-text">Your device will ask for ' + unlock().asks + '. Vertex never receives it.<br><br>' +
+        (shared ? '<b style="color:var(--danger)">Someone else has signed in on this device.</b> If they can unlock it, do not set this up here.<br><br>' : '') +
         '<b>Only do this on your own device.</b> Anyone who can unlock it will be able to sign in to your account.</p>' + _buttons('Continue'));
       var go = m.querySelector('[data-go]');
       // Fetched before the tap, so the tap can open the device prompt at once (iPhones require that).
@@ -295,7 +352,7 @@
         try {
           start = null;
           await _api('register/finish', { challengeId: used.challengeId, response: response, deviceName: _deviceName() }, true);
-          var done = _modal('<h2 class="pk-title">Passkey sign-in is on</h2><p class="pk-text">Next time, enter your email on the sign-in page and tap “Sign in with Face ID / Passkey”.</p>' +
+          var done = _modal('<h2 class="pk-title">Passkey sign-in is on</h2><p class="pk-text">Next time, enter your email or registration number on the sign-in page and tap “' + unlock().button + '”.</p>' +
             '<div class="pk-actions"><button type="button" class="btn btn-lg" data-close>Done</button></div>');
           done.querySelector('[data-close]').focus();
           refresh();
@@ -332,10 +389,10 @@
 
   // Stand-alone box holding the list (used by the teacher dashboard).
   function openManager() {
-    var m = _modal('<h2 class="pk-title">Face ID / Passkey</h2><p class="pk-text">Sign in without typing your password.</p>' +
+    var m = _modal('<h2 class="pk-title">' + unlock().name + '</h2><p class="pk-text">Sign in without typing your password.</p>' +
       '<div data-host></div><div class="pk-actions" style="margin-top:1rem;"><button type="button" class="btn bg-gray-500 btn-lg" data-close>Close</button></div>', MODAL_ID + 'List');
     mount(m.querySelector('[data-host]'));
   }
 
-  window.Passkeys = { supported: supported, loginButtonHtml: loginButtonHtml, signIn: signIn, mount: mount, openManager: openManager };
+  window.Passkeys = { supported: supported, unlockName: function () { return unlock().name; }, loginButtonHtml: loginButtonHtml, signIn: signIn, mount: mount, openManager: openManager };
 })();

@@ -69,6 +69,8 @@
               </p>
             </div>
 
+            <div id="loginRemembered" hidden></div>
+
             <div style="display:flex;background:var(--bg-subtle);border:1px solid var(--border);
                         border-radius:var(--r-md);padding:3px;gap:3px;margin-bottom:var(--sp-4);">
               <button id="loginTabEmail" onclick="Auth._setLoginMode('email')"
@@ -134,7 +136,11 @@
             </div>
 
             <div class="cbt-field-error" id="loginPassErr" role="alert" hidden style="margin-top:-var(--sp-3);margin-bottom:var(--sp-3);"></div>
-            <button id="loginBtn" onclick="Auth.login()" class="btn w-full btn-lg">
+            <label class="vtx-remember">
+              <input type="checkbox" id="loginRemember" checked />
+              <span>Remember me on this device<small>Only your name and email or reg. number. Never your password.</small></span>
+            </label>
+            <button id="loginBtn" onclick="Auth.login()" class="btn w-full btn-lg btn-shimmer">
               Sign In
             </button>
 
@@ -320,6 +326,9 @@
       if (emailEl) emailEl.value = _pendingLoginEmail;
       UI.toast('Registration successful! Please sign in.', 'success', 7000);
       _pendingLoginEmail = '';
+      if (window.RememberLogin) RememberLogin.mount({ prefill: false });
+    } else if (window.RememberLogin) {
+      RememberLogin.mount({ prefill: true });
     }
   }
 
@@ -671,6 +680,9 @@
         email = data.email;
         step = 'signin';
       }
+
+      // Saved only once app.js has opened this account (see remember-login.js).
+      if (window.RememberLogin) RememberLogin.prepare(isAdmno ? 'admno' : 'email', rawId, email);
 
       // Tell the student when the network is slow, and never wait forever.
       const _slow = setTimeout(function () { UI.toast('Slow connection. Still signing you in, please wait…', 'info', 6000); }, 10000);
