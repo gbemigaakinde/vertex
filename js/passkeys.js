@@ -168,12 +168,12 @@
       else if (!list) html += '<div class="pk-row"><p class="pk-sub" style="margin:0;">Checking your passkeys…</p></div>';
       else if (!list.length) html += '<div class="pk-row"><div><p class="pk-name">Passkey sign-in is off</p><p class="pk-sub">Sign in with your face, fingerprint or device PIN instead of typing your password. Your password still works.</p></div></div>';
       else html += list.map(function (p) {
-        return '<div class="pk-row"><div><p class="pk-name">' + _esc(p.deviceName) + '</p><p class="pk-sub">Added ' + _date(p.createdAt) +
+        return '<div class="pk-row"><div><p class="pk-name">' + _esc(p.deviceName) + '</p><p class="pk-sub">For ' + _esc(p.domain) + '<br>Added ' + _date(p.createdAt) +
           (p.lastUsedAt ? ' · last used ' + _date(p.lastUsedAt) : '') + (p.backedUp ? ' · synced' : '') + '</p></div>' +
           '<button type="button" class="pk-link" data-pk="remove" data-id="' + _esc(p.id) + '" data-name="' + _esc(p.deviceName) + '">Remove</button></div>';
       }).join('');
       html += supported()
-        ? '<button type="button" class="pk-add" data-pk="add">' + ICON + '<span>' + (list && list.length ? 'Add another passkey' : 'Set up Face ID / Passkey') + '</span></button>'
+        ? '<button type="button" class="pk-add" data-pk="add">' + ICON + '<span>' + (list && list.some(function (p) { return p.domain === location.hostname; }) ? 'Add another passkey' : 'Set up Face ID / Passkey') + '</span></button>'
         : '<div class="pk-row" style="border-top:1px solid var(--border);"><p class="pk-sub" style="margin:0;">This browser does not support passkeys. Keep using your password.</p></div>';
       host.innerHTML = html + '</div>';
     }
