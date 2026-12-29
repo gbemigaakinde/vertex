@@ -117,6 +117,7 @@
 
   async function signIn() {
     if (_signingIn) return;
+    _dropOffer();
     var admnoEl = document.getElementById('loginAdmnoFields');
     var isAdmno = !!admnoEl && admnoEl.style.display !== 'none';
     var input = document.getElementById(isAdmno ? 'loginAdmno' : 'loginEmail');
@@ -140,6 +141,9 @@
 
       var start = _ready && _ready.email === email && Date.now() - _ready.at < 120000 ? _ready.start : await _api('login/start', { email: email });
       _ready = null;
+      var who = { mode: isAdmno ? 'admno' : 'email', id: isAdmno ? value.toUpperCase() : email, email: email };
+      // No passkey for this account here: explain, and never open the device's own prompt.
+      if (start.enrolled === false) return _notSetUp(who);
 
       var response;
       var asked = Date.now();
@@ -149,7 +153,8 @@
         var msg = _deviceError(e);
         // Refused instantly (some iPhones need a fresh tap after a slow network): keep the options for that tap.
         if (!msg && Date.now() - asked < 1000) { _ready = { email: email, start: start, at: Date.now() }; _toast('Tap the button once more.'); }
-        else _toast(msg || 'Sign-in was cancelled. If you have not set this up yet, sign in with your password first.', msg ? 'error' : 'info');
+        else if (msg) _toast(msg, 'error');
+        else _didNotFinish(who);
         return;
       }
 
@@ -171,6 +176,95 @@
   }
 
   /* ══════════════════════════════════════════════════════════
+     NOT SET UP YET → password once, then we offer to switch it on
+  ══════════════════════════════════════════════════════════ */
+  var OFFER_MS = 5 * 60 * 1000;
+  var _offer = null;   // { email, at }, memory only, tied to the account that was typed
+
+  function _dropOffer() {
+    _offer = null;
+    var note = document.getElementById('pkOfferNote');
+    if (note) note.remove();
+  }
+  function _toPassword() {
+    var pass = document.getElementById('loginPass');
+    if (pass) pass.focus();
+  }
+  function _startOffer(who) {
+    _dropOffer();
+    _offer = { email: who.email, at: Date.now() };
+    var btn = document.getElementById('loginBtn');
+    if (!btn) return;
+    var note = document.createElement('p');
+    note.id = 'pkOfferNote';
+    note.className = 'pk-note';
+    note.setAttribute('role', 'status');
+    note.textContent = 'Enter your password and sign in. We will then help you set up ' + _inSentence() + '.';
+    btn.parentNode.insertBefore(note, btn);
+    // Typing a different account withdraws the offer.
+    ['loginEmail', 'loginAdmno'].forEach(function (id) {
+      var i = document.getElementById(id);
+      if (i) i.addEventListener('input', _dropOffer, { once: true });
+    });
+    _toPassword();   // still inside the tap, so phones open the keyboard
+  }
+  function _inSentence() {
+    var n = unlock().name;
+    return n === 'Passkey' ? 'a passkey' : n === 'Fingerprint or face' ? 'fingerprint or face sign-in' : n;
+  }
+  // Has this device remembered someone other than the person signing in?
+  function _borrowed(who) {
+    var all = window.RememberLogin ? RememberLogin.list() : [];
+    return all.length > 0 && !all.some(function (a) { return a.id.toLowerCase() === who.id.toLowerCase(); });
+  }
+
+  function _sheet(title, body, buttons) {
+    var m = _modal('<h2 class="pk-title">' + title + '</h2>' + body + '<div class="pk-actions pk-stack">' +
+      buttons.map(function (b, i) {
+        return '<button type="button" class="btn w-full btn-lg' + (i ? ' bg-gray-500' : '') + '" data-i="' + i + '">' + b[0] + '</button>';
+      }).join('') + '</div>');
+    m.setAttribute('aria-label', title);
+    m.querySelectorAll('[data-i]').forEach(function (el) {
+      el.addEventListener('click', function () { _close(m); buttons[+el.getAttribute('data-i')][1](); });
+    });
+    m.querySelector('[data-i="0"]').focus();
+  }
+
+  function _notSetUp(who) {
+    var u = unlock(), shared = _borrowed(who);
+    var setUp = [shared ? 'This is my own device, set it up' : 'Continue with password', function () { _startOffer(who); }];
+    var plain = [shared ? 'Just sign in with password' : 'Not now', function () { _dropOffer(); _toPassword(); }];
+    _sheet(u.name + ' isn’t set up yet',
+      '<p class="pk-text">We found no quick sign-in for <b class="pk-who">' + _esc(who.id) + '</b> on this website. Turning it on takes a minute:</p>' +
+      '<ol class="pk-steps"><li>Sign in with your password.</li><li>Tap <b>Continue</b> when we offer to set it up.</li>' +
+      '<li>Next time, just tap <b>' + u.button + '</b>.</li></ol>' +
+      (shared ? '<p class="pk-text"><b style="color:var(--danger)">Someone else uses this device.</b> Set it up only if they cannot unlock it.</p>' : '') +
+      '<p class="pk-text">Already set it up? Check the spelling above.</p>',
+      shared ? [plain, setUp] : [setUp, plain]);
+  }
+
+  // The account has a passkey, but the device prompt closed: often it was made on another phone.
+  function _didNotFinish(who) {
+    _sheet('Sign-in didn’t finish',
+      '<p class="pk-text">You can try again. If your device found no passkey, or asked for a QR code, it was set up on a different device. ' +
+      'Use your password, and we will help you add this one.' + (_borrowed(who) ? ' <b>Only add it if this device is yours.</b>' : '') + '</p>',
+      [['Try again', signIn],
+       ['Use password and add this device', function () { _startOffer(who); }],
+       ['Not now', _toPassword]]);
+  }
+
+  // Called by app.js once an account has really opened.
+  function afterSignIn(user) {
+    var o = _offer;
+    _offer = null;
+    if (!o || !user || !supported() || Date.now() - o.at > OFFER_MS || String(user.email || '').toLowerCase() !== o.email) return;
+    setTimeout(function () {   // let the dashboard draw first
+      var now = window.fbAuth.currentUser;
+      if (now && now.uid === user.uid) _addFlow(function () {});
+    }, 800);
+  }
+
+  /* ══════════════════════════════════════════════════════════
      MANAGE PASSKEYS (student Settings, teacher top bar)
   ══════════════════════════════════════════════════════════ */
   function _styles() {
@@ -185,6 +279,9 @@
       '.pk-box input{width:100%;margin-bottom:.75rem;}',
       '.pk-err{font-size:.75rem;color:var(--danger);margin:0 0 .75rem;line-height:1.45;}',
       '.pk-actions{display:flex;gap:.5rem;}.pk-actions .btn{flex:1;}',
+      '.pk-actions.pk-stack{flex-direction:column;}.pk-stack .btn{flex:none;height:auto!important;min-height:44px!important;white-space:normal!important;line-height:1.3!important;padding-top:8px!important;padding-bottom:8px!important;}',
+      '.pk-steps{list-style:decimal;margin:0 0 1rem;padding-left:1.25rem;font-size:.8125rem;line-height:1.55;color:var(--text-1);}.pk-steps li{margin-bottom:.25rem;}',
+      '.pk-who{word-break:break-all;color:var(--text-1);}',
       '.pk-card{border:1px solid var(--border);border-radius:14px;background:var(--bg-base,#fff);overflow:hidden;}',
       '.pk-row{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.8125rem .9375rem;}',
       '.pk-row + .pk-row,.pk-add{border-top:1px solid var(--border);}',
@@ -394,5 +491,5 @@
     mount(m.querySelector('[data-host]'));
   }
 
-  window.Passkeys = { supported: supported, unlockName: function () { return unlock().name; }, loginButtonHtml: loginButtonHtml, signIn: signIn, mount: mount, openManager: openManager };
+  window.Passkeys = { afterSignIn: afterSignIn, supported: supported, unlockName: function () { return unlock().name; }, loginButtonHtml: loginButtonHtml, signIn: signIn, mount: mount, openManager: openManager };
 })();

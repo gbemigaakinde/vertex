@@ -132,6 +132,7 @@
       await _qbReady;
       Teacher.renderTeacherDashboard();
       if (window.RememberLogin) RememberLogin.commit(firebaseUser, 'Master Timothy');
+      if (window.Passkeys) Passkeys.afterSignIn(firebaseUser);
       if (window.VtxSound) {
         try { VtxSound.welcome(); } catch (e) {}
       }
@@ -215,6 +216,7 @@
 
       AppState.studentData = snap.data();
       if (window.RememberLogin) RememberLogin.commit(firebaseUser, String(AppState.studentData.name || '').trim().split(/\s+/)[0]);
+      if (window.Passkeys) Passkeys.afterSignIn(firebaseUser);
       AppState.chatUnread  = 0;
 
       // ── Keep this student's own record live ──
