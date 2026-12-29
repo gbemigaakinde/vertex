@@ -3008,6 +3008,9 @@ button.tile-busy::after { content: ''; position: absolute; left: 0; bottom: 0; h
   }
 }
 
+/* ── Sign-in: "we will set it up after" note ── */
+.pk-note { margin-bottom: var(--sp-3); font-size: var(--text-xs); line-height: 1.5; color: var(--info); }
+
 /* ── Sign-in: remembered people ── */
 #loginRemembered { margin-bottom: var(--sp-4); }
 .vtx-who-title { font-size: var(--text-sm); font-weight: 600; color: var(--text-1); margin-bottom: var(--sp-2); }
