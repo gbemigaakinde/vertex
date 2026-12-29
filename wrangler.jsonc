@@ -16,8 +16,16 @@
     "binding": "AI"
   },
   "vars": {
-    "VAPID_PUBLIC_KEY": "BL43uSEQeh09fAtjR-H-GXoEAASmljn7vaszJDxtp8vPA1wFjhmqd9UrE35aPmsQEE-uBVpSr3uL1cB5oSBx0qs"
+    "VAPID_PUBLIC_KEY": "BL43uSEQeh09fAtjR-H-GXoEAASmljn7vaszJDxtp8vPA1wFjhmqd9UrE35aPmsQEE-uBVpSr3uL1cB5oSBx0qs",
+    // Passkeys: the site's domain and the exact address(es) allowed to use them.
+    // Changing the domain later means everyone has to set up their passkey again.
+    "PASSKEY_RP_ID": "vertex-tutorial.vercel.app",
+    "PASSKEY_ORIGINS": "https://vertex-tutorial.vercel.app"
   },
+  "ratelimits": [
+    { "name": "PASSKEY_IP_RATE", "namespace_id": "2001", "simple": { "limit": 60, "period": 60 } },
+    { "name": "PASSKEY_ACCOUNT_RATE", "namespace_id": "2002", "simple": { "limit": 10, "period": 60 } }
+  ],
   "durable_objects": {
     "bindings": [
       { "name": "UPLOAD_QUOTA", "class_name": "UploadQuota" }

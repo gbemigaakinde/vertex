@@ -2,6 +2,7 @@ import { handleProctor } from './worker-proctor.js';
 import { handleFilesApi, handleFileDownload, UploadQuota, verifyIdToken } from './worker-files.js';
 import { handleMeet, handleMeetStream } from './meet/worker-meet.js';
 import { buildSkillBlock } from './worker-skills.js';
+import { handlePasskey, sweepPasskeyChallenges } from './worker-passkeys.js';
 export { UploadQuota };
 
 export default {
@@ -378,6 +379,11 @@ if (request.method === 'POST' && url.pathname === '/api/cancel-scheduled-push') 
   return new Response(JSON.stringify({ success: true }), { headers: corsJsonHeaders() });
 }
 
+    // ── Passkey (Face ID / fingerprint) sign-in (see worker-passkeys.js) ──
+    if (request.method === 'POST' && url.pathname.indexOf('/passkey/') === 0) {
+      return handlePasskey(request, url, env);
+    }
+
     // ── Exam proctoring media (see worker-proctor.js) ──
     if (request.method === 'POST' && url.pathname.indexOf('/proctor/') === 0) {
       return handleProctor(request, url, env, {
@@ -414,6 +420,7 @@ if (request.method === 'POST' && url.pathname === '/api/cancel-scheduled-push') 
       ctx.waitUntil(_runScheduledPushChecker(env));
       ctx.waitUntil(_runEventPushSweep(env));
       ctx.waitUntil(_runExpiredExamSweep(env));
+      ctx.waitUntil(sweepPasskeyChallenges(env));
     } else {
       ctx.waitUntil(_runDailyReminders(env));
     }
