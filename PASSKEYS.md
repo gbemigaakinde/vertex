@@ -1,7 +1,7 @@
 # Passkeys (Face ID / fingerprint / device PIN)
 
 Students turn it on in **Settings → Sign-in and security**; the teacher uses the **Passkey** button on the dashboard.
-The sign-in page then offers **Sign in with Face ID / Passkey**. Passwords keep working.
+The sign-in page then offers a button named for the device (Face ID, Touch ID, fingerprint or face, Windows Hello, or passkey). Passwords keep working.
 
 ## Deploy
 
