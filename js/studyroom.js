@@ -5,9 +5,9 @@
    - Library: continue-reading card, search, term + subject filters,
      per-lesson progress, collapsible subjects, skeleton/empty/error
      states, remembers filters and scroll position
-   - Reader: contents drawer with "on this page" outline, reading
-     settings sheet, auto-hiding top bar, resume position, next /
-     previous cards, mark-as-done, keyboard + system Back support
+   - Reader: the lesson is a book (js/studyroom-book.js) with a
+     subject cover (js/studyroom-covers.js), contents, flipping pages,
+     reading settings, bookmark, mark-as-done, keyboard + system Back
    - Markdown is rendered by js/studyroom-md.js (VtxMarkdown)
    - Teacher lesson management below is unchanged in behaviour
    ============================================================ */
@@ -25,7 +25,6 @@
 
   const PREFS_KEY          = 'vtx_study_prefs';
   const _META_DEFAULT_TERM = 'studyroom_defaultTerm';
-  const POS_KEY_PREFIX     = 'vtx_sr_pos_';
 
   const TERMS = ['First Term', 'Second Term', 'Third Term'];
 
@@ -63,16 +62,6 @@
 
   function _savePrefs() {
     try { localStorage.setItem(PREFS_KEY, JSON.stringify(_prefs)); } catch (e) {}
-  }
-
-  function _saveLessonPos(lessonId, pos) {
-    if (!lessonId || lessonId === '__preview__') return;
-    try { localStorage.setItem(POS_KEY_PREFIX + lessonId, String(Math.round(pos))); } catch (e) {}
-  }
-
-  function _loadLessonPos(lessonId) {
-    if (!lessonId || lessonId === '__preview__') return 0;
-    try { return parseInt(localStorage.getItem(POS_KEY_PREFIX + lessonId) || '0', 10) || 0; } catch (e) { return 0; }
   }
 
   function _esc(str) {
@@ -248,6 +237,7 @@
   function _exitRoom() {
     _stopReaderSpeech();
     _unbindReaderKeys();
+    _destroyBook();
     _roomOpen = false;
     _view = '';
     _currentLesson = null;
@@ -742,12 +732,12 @@
   let _readerKeyHandler = null;
   let _lastFocus = null;
 
-  function _openLesson(lessonId) {
+  function _openLesson(lessonId, start) {
     _stopReaderSpeech();
 
     const lesson = _studentLessonsCache.find(function (l) { return l.id === lessonId; });
     if (lesson && !(lesson._meta && !lesson.content)) {
-      _openLessonObj(lesson);
+      _openLessonObj(lesson, false, start);
       return;
     }
     if (lesson) {
@@ -758,7 +748,7 @@
           if (row) { row.classList.remove('is-loading'); row.removeAttribute('aria-busy'); }
           if (!snap.exists) { UI.toast('Lesson not found.', 'error'); return; }
           Object.assign(lesson, snap.data(), { _meta: false });
-          _openLessonObj(lesson);
+          _openLessonObj(lesson, false, start);
         })
         .catch(function (err) {
           if (row) { row.classList.remove('is-loading'); row.removeAttribute('aria-busy'); }
@@ -778,7 +768,7 @@
       });
   }
 
-  function _openLessonObj(lesson, standalone) {
+  function _openLessonObj(lesson, standalone, start) {
     const siblings = standalone ? [lesson] : _studentLessonsCache
       .filter(function (l) { return _normSubject(l.subject) === _normSubject(lesson.subject) && l.term === lesson.term; })
       .sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
@@ -789,56 +779,151 @@
       else { try { history.replaceState({ vtxSr: 'reader' }, ''); } catch (e) { /* ignore */ } }
     }
     _view = 'reader';
-    _renderReader(lesson, siblings, { animate: fromLibrary });
+    _renderReader(lesson, siblings, { animate: fromLibrary, start: fromLibrary ? 'cover' : (start || (_loadAnchor(lesson.id) ? 'bookmark' : 'chapter')) });
   }
 
+  let _book = null;
+
+  function _anchorKey(id) { return 'vtx_sr_mark_' + ((window.AppState && AppState.userId) || 'anon') + '_' + id; }
+  function _loadAnchor(id) {
+    if (!id || id === '__preview__') return null;
+    const m = String(_lsGet(_anchorKey(id)) || '').match(/^(\d+):(\d+)$/);
+    return m ? { b: +m[1], o: +m[2] } : null;
+  }
+
+  function _destroyBook() { if (_book) { _book.destroy(); _book = null; } }
+
+  /* opts.start: 'cover' (opening the book), 'bookmark' or 'chapter' (moving between lessons) */
   function _renderReader(lesson, siblings, opts) {
     opts = opts || {};
+    _destroyBook();
     _currentLesson  = lesson;
     _siblingLessons = siblings;
 
     const rendered = window.VtxMarkdown
       ? VtxMarkdown.render(lesson.content || '')
       : { html: '<p>' + _esc(lesson.content || '') + '</p>', headings: [], words: 0 };
-    _readerHeadings = rendered.headings.filter(function (h) { return h.level >= 2 && h.level <= 3; });
 
-    UI.mount(_buildReaderShell(lesson, siblings, rendered, !!opts.animate));
+    /* the chapter opening already prints the title */
+    const source = document.createElement('div');
+    source.innerHTML = rendered.html;
+    const first = source.firstElementChild;
+    const plain = function (t) { return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ''); };
+    let dropped = '';
+    if (first && first.tagName === 'H1' && plain(first.textContent) === plain(lesson.title)) { dropped = first.id; first.remove(); }
+    source.querySelectorAll('details').forEach(function (d) { d.setAttribute('open', ''); });
+    _readerHeadings = rendered.headings.filter(function (h) { return h.level <= 3 && h.id !== dropped; });
+    const top = _readerHeadings.reduce(function (m, h) { return Math.min(m, h.level); }, 6);
+    _readerHeadings = _readerHeadings.filter(function (h) { return h.level <= top + 1; })
+      .map(function (h) { return { id: h.id, text: h.text.replace(/\$+/g, ''), level: h.level === top ? 2 : 3 }; });
+
+    UI.mount(_buildReaderShell(lesson, siblings, !!opts.animate));
     _enterRoom();
 
     const shell = document.getElementById('srShell');
     _applyPrefsToReader(shell);
     _syncPrefsUI();
-    _bindScrollProgress(lesson);
-    _initScrollHints(document.getElementById('srContent'));
-    _renderMathContent(document.getElementById('srContent'));
-    _bindQuizButtons(document.getElementById('srContent'));
-    _fixContrast(document.getElementById('srContent'));
-    setTimeout(function () { _fixContrast(document.getElementById('srContent')); }, 700);
     _bindReaderEvents(shell);
     _bindReaderKeys();
     _wireReaderSpeech(lesson);
+    _openBook(lesson, siblings, source, opts.start || 'cover');
 
     /* sidebar: bring the current lesson into view */
     const sb = document.getElementById('srSidebar');
     const active = sb && sb.querySelector('.is-active');
     if (sb && active) sb.scrollTop = Math.max(0, active.offsetTop - sb.clientHeight / 3);
-
-    _restoreScrollPos(lesson);
   }
 
-  function _restoreScrollPos(lesson) {
-    const reader = document.getElementById('srScrollReader');
-    if (!reader) return;
-    reader.scrollTop = 0;
-    const pos = _loadLessonPos(lesson.id);
-    if (pos > 240) {
-      requestAnimationFrame(function () {
-        reader.scrollTop = pos;
-        _showSnack('Picked up where you left off', 'Start over', function () {
-          reader.scrollTo({ top: 0, behavior: 'smooth' });
-        });
-      });
+  function _openBook(lesson, siblings, source, start) {
+    const stage = document.getElementById('bkStage');
+    if (!stage || !window.VtxReader) return;
+    const idx = siblings.findIndex(function (l) { return l.id === lesson.id; });
+    const num = function (l, i) { return String(l.order > 0 ? l.order : i + 1); };
+    const next = idx >= 0 ? siblings[idx + 1] : null;
+    const info = { subject: lesson.subject || 'Lessons', cls: lesson.class || _studentClass, term: lesson.term || '' };
+    const anchor = _loadAnchor(lesson.id);
+    const tag = 'bk-source';
+
+    /* formulas are typeset and colours checked before any page is measured */
+    const probe = document.createElement('div');
+    probe.className = 'bk-lab ' + tag;
+    probe.innerHTML = '<div class="bk-page"><div class="bk-body sr-content"></div></div>';
+    stage.parentNode.appendChild(probe);
+    const host = probe.querySelector('.bk-body');
+    host.append(...source.childNodes);
+    const typeset = _renderMathContent(host).then(function () {
+      _fixContrast(host);
+      source.append(...host.childNodes);
+      probe.remove();
+    });
+
+    let openedAt = Date.now();
+    const book = VtxReader.create({
+      stage: stage,
+      source: source,
+      typeset: typeset,
+      start: start,
+      anchor: anchor,
+      pageWidth: function () { return _prefs.pageWidth; },
+      cover: window.VtxCovers ? VtxCovers.picture(info, VtxCovers.peek(info.subject)) : '',
+      coverAlt: info.subject + ' textbook, ' + info.cls,
+      bookTitle: [info.subject, String(info.cls || '').replace(/^(JSS|SSS)(\d)$/, '$1 $2')].filter(Boolean).join(', '),
+      number: idx >= 0 ? num(lesson, idx) : '',
+      title: lesson.title || 'Lesson',
+      topic: lesson.topic || '',
+      headings: _readerHeadings,
+      chapters: siblings.map(function (l, i) {
+        const p = _previewMode ? null : _lessonProg(l.id);
+        return { id: l.id, title: l.title || '', num: num(l, i), current: l.id === lesson.id, done: !!(p && p.done) };
+      }),
+      end: _previewMode ? null : function () {
+        const lp = _lessonProg(lesson.id), done = !!(lp && lp.done);
+        return `<button type="button" class="srl-btn ${done ? '' : 'srl-btn--primary'}" data-sr="toggle-done">${done ? 'Mark as not done' : 'Mark as done'}</button>` +
+          (next ? `<button type="button" class="srl-btn" data-sr-lesson="${_esc(next.id)}"><span class="bk-end__next">Next lesson: ${_esc(next.title)}</span></button>` : '');
+      },
+      prepare: function () {},
+      onChange: function (at, mark) {
+        if (!at.cover) { const tip = document.querySelector('#srShell .sr-snack button'); if (tip) tip.parentNode.remove(); }
+        _syncPageBar(at);
+        if (_previewMode) return;
+        if (mark && lesson.id !== '__preview__') _lsSet(_anchorKey(lesson.id), mark.b + ':' + mark.o);
+        if (at.last) {
+          /* a one-page lesson counts once it has been on screen for a moment */
+          if (at.total > 1) _recordProgress(lesson.id, at.last / at.total * 100);
+          else setTimeout(function () { if (_book === book) { _recordProgress(lesson.id, 100); _syncFinish(); } }, Math.max(0, 2500 - (Date.now() - openedAt)));
+          _syncFinish();
+          _refreshSidebarStatus();
+        }
+      },
+      onEdge: function (dir) {
+        const other = siblings[idx + dir];
+        if (dir > 0 && other) _openLesson(other.id, 'chapter');
+        else if (dir > 0) _showSnack('You have reached the end of this book.');
+      },
+    });
+    _book = book;
+
+    if (window.VtxCovers) {
+      VtxCovers.load(info.subject).then(function (svg) { if (_book === book) book.setCover(VtxCovers.picture(info, svg)); });
     }
+    if (anchor && start === 'cover') _showSnack('Your bookmark is saved', 'Open it', function () { book.next(); });
+  }
+
+  function _syncPageBar(at) {
+    const q = function (id) { return document.getElementById(id); };
+    const label = q('bkLabel'), range = q('bkRange');
+    if (!label || !range) return;
+    label.textContent = at.cover ? 'Cover' : at.contents ? 'Contents'
+      : (at.first === at.last ? 'Page ' + at.first : 'Pages ' + at.first + '–' + at.last) + ' of ' + at.total;
+    range.max = at.views - 1;
+    range.value = at.view;
+    range.setAttribute('aria-valuetext', label.textContent);
+    q('bkPrev').disabled = at.view === 0;
+    const idx = _siblingLessons.findIndex(function (l) { return _currentLesson && l.id === _currentLesson.id; });
+    q('bkNext').disabled = at.view >= at.views - 1 && !(idx >= 0 && _siblingLessons[idx + 1]);
+    const fill = q('srProgressFill');
+    if (fill) fill.style.width = (at.total ? at.last / at.total * 100 : 0) + '%';
+    document.querySelectorAll('#srSidebar .sr-outline__link').forEach(function (a) { a.classList.remove('is-current'); });
   }
 
   function _showSnack(msg, actionLabel, fn) {
@@ -935,29 +1020,14 @@
       return;
     }
 
-    // Scroll down
-    if (/\b(scroll down|down|page down)\b/.test(t)) {
-      const reader = document.getElementById('srScrollReader');
-      if (reader) reader.scrollBy({ top: reader.clientHeight * 0.7, behavior: 'smooth' });
-      return;
-    }
-
-    // Scroll up
-    if (/\b(scroll up|up|page up)\b/.test(t)) {
-      const reader = document.getElementById('srScrollReader');
-      if (reader) reader.scrollBy({ top: -reader.clientHeight * 0.7, behavior: 'smooth' });
-      return;
-    }
-
-    // Go to top
-    if (/\b(top|beginning|start)\b/.test(t)) {
-      const reader = document.getElementById('srScrollReader');
-      if (reader) reader.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
+    // Pages
+    if (/\b(next page|turn|scroll down|down|page down)\b/.test(t)) { if (_book) _book.next(); return; }
+    if (/\b(back a page|previous page|scroll up|up|page up)\b/.test(t)) { if (_book) _book.prev(); return; }
+    if (/\bcontents\b/.test(t)) { if (_book) _book.contents(); return; }
+    if (/\b(top|beginning|start)\b/.test(t)) { if (_book) _book.chapterPage(1); return; }
 
     UI.toast(
-      'Not understood: "' + transcript + '". Try: read, stop, next lesson, previous lesson, scroll down, scroll up.',
+      'Not understood: "' + transcript + '". Try: read, stop, next page, previous page, contents, next lesson.',
       'info', 4000
     );
   }
@@ -1012,7 +1082,7 @@
           return;
         }
 
-        UI.toast('Mic is ON. Say: read, stop, next lesson, previous lesson, scroll down, scroll up.', 'info', 4000);
+        UI.toast('Mic is ON. Say: read, stop, next page, previous page, next lesson, previous lesson.', 'info', 4000);
         _setSrSttBtn(true);
 
         SpeechEngine.startSTT(
@@ -1140,57 +1210,9 @@
     });
   }
 
-  /* ── Horizontal scroll hints ─────────────────────────────────
-     Wide tables, formulas and code blocks scroll sideways. Each one gets
-     a wrapper that fades the edge where more content exists and shows a
-     small chevron until the reader scrolls it. */
-  const _HINT_SEL = '.sr-table-wrap, .katex-display, pre';
-  let _hintRO = null;
-
-  function _hintUpdate(wrap) {
-    const el = wrap && wrap.firstElementChild;
-    if (!el) return;
-    const max  = el.scrollWidth - el.clientWidth;
-    const left = el.scrollLeft;
-    wrap.classList.toggle('has-more-l', max > 4 && left > 4);
-    wrap.classList.toggle('has-more-r', max > 4 && left < max - 4);
-  }
-
-  function _initScrollHints(root) {
-    if (!root) return;
-    if (!_hintRO && window.ResizeObserver) {
-      _hintRO = new ResizeObserver(function (entries) {
-        entries.forEach(function (en) {
-          const w = en.target.closest('.sr-scrollhint');
-          if (w) _hintUpdate(w);
-        });
-      });
-    }
-    root.querySelectorAll(_HINT_SEL).forEach(function (el) {
-      if (el.closest('.sr-scrollhint') || el.parentElement.closest('pre')) return;
-      const wrap = document.createElement('span');
-      wrap.className = 'sr-scrollhint' + (el.classList.contains('katex-display') ? ' sr-scrollhint--math' : '') +
-        (el.tagName === 'PRE' ? ' sr-scrollhint--code' : '');
-      el.parentNode.insertBefore(wrap, el);
-      wrap.appendChild(el);
-      const cue = document.createElement('span');
-      cue.className = 'sr-scrollhint__cue';
-      cue.setAttribute('aria-hidden', 'true');
-      cue.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>';
-      wrap.appendChild(cue);
-      el.addEventListener('scroll', function () {
-        if (el.scrollLeft > 8) wrap.classList.add('is-touched');
-        _hintUpdate(wrap);
-      }, { passive: true });
-      if (_hintRO) { _hintRO.observe(el); if (el.firstElementChild) _hintRO.observe(el.firstElementChild); }
-      _hintUpdate(wrap);
-    });
-    root.querySelectorAll('.sr-scrollhint').forEach(_hintUpdate);
-  }
-
   function _renderMathContent(containerEl) {
-    if (!containerEl) return;
-    _ensureKatex().then(() => {
+    if (!containerEl || !/\$/.test(containerEl.textContent)) return Promise.resolve();
+    return _ensureKatex().then(() => {
       if (!window.renderMathInElement) return;
       try {
         window.renderMathInElement(containerEl, {
@@ -1201,46 +1223,17 @@
           throwOnError: false,
         });
       } catch (e) {}
-      _initScrollHints(containerEl);
-      setTimeout(function () { _initScrollHints(containerEl); }, 600);
-    });
-  }
-
-  function _bindQuizButtons(containerEl) {
-    if (!containerEl) return;
-    containerEl.querySelectorAll('button[data-q]').forEach(btn => {
-      if (btn.dataset.quizBound) return;
-      btn.dataset.quizBound = '1';
-      btn.addEventListener('click', () => {
-        const qId      = btn.getAttribute('data-q');
-        const correct  = btn.getAttribute('data-ans');
-        const msg      = btn.getAttribute('data-msg');
-        const selected = containerEl.querySelector('input[name="' + qId + '"]:checked');
-        const fb       = containerEl.querySelector('#' + qId + '-fb');
-        if (!fb) return;
-        if (!selected) {
-          fb.className   = 'ins-fb err';
-          fb.textContent = 'Please select an answer first.';
-          return;
-        }
-        fb.className   = selected.value === correct ? 'ins-fb ok' : 'ins-fb err';
-        fb.textContent = selected.value === correct
-          ? msg
-          : 'Not quite. Review the relevant section above and try again.';
-      });
     });
   }
 
 
   /* ── Reader markup ── */
-  function _buildReaderShell(lesson, siblings, rendered, animate) {
+  function _buildReaderShell(lesson, siblings, animate) {
     const idx = siblings.findIndex(function (l) { return l.id === lesson.id; });
     const hasLessons = siblings.length > 1;
     const hasOutline = _readerHeadings.length >= 2;
     const hasNav = hasLessons || hasOutline;
     const sub = [lesson.subject, hasLessons && idx >= 0 ? `Lesson ${idx + 1} of ${siblings.length}` : ''].filter(Boolean).join(' · ');
-    const mins = _readMinutes(rendered.words || _wordCount(lesson));
-    const lp = _lessonProg(lesson.id);
 
     const speechPillHtml = window.SpeechEngine ? `
       <div class="vtx-speech-pill sr-speech-pill" id="srSpeechPill">
@@ -1253,11 +1246,8 @@
         </button>
       </div>` : '';
 
-    const breadcrumb = [lesson.class, lesson.term, lesson.subject].filter(Boolean)
-      .map(function (b) { return `<span>${_esc(b)}</span>`; }).join('<span class="sr-sep" aria-hidden="true">/</span>');
-
     return `
-      <div class="sr-shell sr-reader${animate ? ' sr-animate-in' : ''}${hasNav ? ' has-nav' : ''} sr-bg--${_esc(_prefs.bg)}" id="srShell">
+      <div class="sr-shell sr-reader sr-book${animate ? ' sr-animate-in' : ''}${hasNav ? ' has-nav' : ''} sr-bg--${_esc(_prefs.bg)}" id="srShell">
         <div class="sr-progress-bar" aria-hidden="true"><div class="sr-progress-bar__fill" id="srProgressFill" style="width:0%"></div></div>
 
         <header class="sr-topbar" id="srTopbar">
@@ -1277,10 +1267,19 @@
 
         <div class="sr-layout${hasNav ? '' : ' sr-layout--no-sidebar'}" id="srLayout">
           ${hasNav ? _buildSidebar(lesson, siblings) : ''}
-          ${_buildScrollReader(lesson, rendered, breadcrumb, mins, idx, siblings, lp)}
+          <main class="sr-deskcol" aria-label="${_esc(lesson.title)}">
+            <div class="bk-stage" id="bkStage"></div>
+            <div class="bk-bar">
+              <button type="button" id="bkPrev" data-sr="prev" aria-label="Previous page">${ICON.back}</button>
+              <div class="bk-bar__mid">
+                <span class="bk-bar__label" id="bkLabel" aria-live="polite">Opening…</span>
+                <input type="range" id="bkRange" min="0" max="1" value="0" step="1" aria-label="Turn to page">
+              </div>
+              <button type="button" id="bkNext" data-sr="next" aria-label="Next page" style="transform:scaleX(-1)">${ICON.back}</button>
+            </div>
+          </main>
         </div>
 
-        <button class="sr-totop" type="button" data-sr="top" id="srToTop" aria-label="Back to top" hidden>${ICON.up}</button>
         <div class="sr-backdrop" id="srBackdrop" data-sr="close-panels"></div>
         ${_buildPrefsPanel()}
       </div>`;
@@ -1324,48 +1323,6 @@
         <ul class="sr-side__list">${siblings.length > 1 ? items : ''}</ul>
         ${fallbackOutline}
       </aside>`;
-  }
-
-  function _buildScrollReader(lesson, rendered, breadcrumb, mins, idx, siblings, lp) {
-    const prev = idx > 0 ? siblings[idx - 1] : null;
-    const next = idx >= 0 && idx < siblings.length - 1 ? siblings[idx + 1] : null;
-    const done = !!(lp && lp.done);
-
-    const navCard = function (l, dir) {
-      if (!l) return '<span class="sr-endnav__empty"></span>';
-      return `<button type="button" class="sr-endnav sr-endnav--${dir}" data-sr-lesson="${_esc(l.id)}">
-                <span class="sr-endnav__dir">${dir === 'next' ? 'Next lesson' : 'Previous'}</span>
-                <span class="sr-endnav__title">${_esc(l.title)}</span>
-              </button>`;
-    };
-
-    return `
-      <main class="sr-scroll-reader" id="srScrollReader" tabindex="-1">
-        <article class="sr-scroll-content" id="srScrollContent">
-          <header class="sr-lesson-header">
-            <div class="sr-lesson-header__breadcrumb">${breadcrumb}</div>
-            <h1 class="sr-lesson-header__title">${_esc(lesson.title)}</h1>
-            ${lesson.topic ? `<div class="sr-lesson-header__lede${lesson.topic.length > 220 ? ' is-long is-clamped' : ''}">
-              <p class="sr-lesson-header__topic" id="srTopicText">${_esc(lesson.topic)}</p>
-              ${lesson.topic.length > 220 ? `<button type="button" class="sr-lede-toggle" aria-expanded="false" aria-controls="srTopicText" onclick="StudyRoom._toggleLede(this)">Show more</button>` : ''}
-            </div>` : ''}
-            <div class="sr-lesson-header__meta"><span>${ICON.clock}${mins} min read</span>${_previewMode ? '<span class="sr-badge-preview">Preview</span>' : ''}</div>
-          </header>
-
-          <div class="sr-content" id="srContent">${rendered.html}</div>
-
-          <footer class="sr-lesson-footer" id="srLessonFooter">
-            ${_previewMode ? '' : `
-            <div class="sr-finish${done ? ' is-done' : ''}" id="srFinish">
-              <span class="sr-finish__icon">${ICON.check}</span>
-              <span class="sr-finish__text" id="srFinishText">${done ? 'Lesson completed' : 'Reached the end?'}</span>
-              <button type="button" class="srl-btn ${done ? '' : 'srl-btn--primary'}" data-sr="toggle-done" id="srDoneBtn">${done ? 'Mark as not done' : 'Mark as done'}</button>
-            </div>`}
-            <div class="sr-endnavs">${navCard(prev, 'prev')}${navCard(next, 'next')}</div>
-            ${_previewMode ? '' : '<button type="button" class="sr-endback" data-sr="back">Back to all lessons</button>'}
-          </footer>
-        </article>
-      </main>`;
   }
 
   function _buildPrefsPanel() {
@@ -1440,7 +1397,7 @@
         return;
       }
       const les = e.target.closest('[data-sr-lesson]');
-      if (les) { _openLesson(les.getAttribute('data-sr-lesson')); return; }
+      if (les) { e.preventDefault(); _closePanels(); _openLesson(les.getAttribute('data-sr-lesson')); return; }
 
       const pref = e.target.closest('[data-pref]');
       if (pref) {
@@ -1464,11 +1421,8 @@
         case 'prefs':        _togglePrefs(); break;
         case 'close-panels': _closePanels(); break;
         case 'reset-prefs':  _resetPrefs(); break;
-        case 'top': {
-          const r = document.getElementById('srScrollReader');
-          if (r) r.scrollTo({ top: 0, behavior: 'smooth' });
-          break;
-        }
+        case 'prev':         if (_book) _book.prev(); break;
+        case 'next':         if (_book) _book.next(); break;
         case 'toggle-done': {
           if (!_currentLesson) break;
           const lp = _lessonProg(_currentLesson.id);
@@ -1479,31 +1433,24 @@
         }
       }
     });
+    shell.addEventListener('change', function (e) {
+      if (e.target.id === 'bkRange' && _book) _book.goView(+e.target.value);
+    });
     shell.addEventListener('input', function (e) {
       const r = e.target.closest('[data-pref-range]');
       if (r) _onPrefChange(r.getAttribute('data-pref-range'), +r.value);
     });
   }
 
-  function _scrollToHeading(id) {
-    const reader = document.getElementById('srScrollReader');
-    const target = id && document.getElementById(id);
-    if (!reader || !target) return;
-    const topbar = document.getElementById('srTopbar');
-    const offset = (topbar ? topbar.offsetHeight : 0) + 12;
-    const y = target.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop - offset + 12;
-    reader.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
-  }
+  function _scrollToHeading(id) { if (_book) _book.heading(id); }
 
   function _syncFinish() {
     const lp = _currentLesson && _lessonProg(_currentLesson.id);
     const done = !!(lp && lp.done);
-    const box = document.getElementById('srFinish');
-    const txt = document.getElementById('srFinishText');
-    const btn = document.getElementById('srDoneBtn');
-    if (box) box.classList.toggle('is-done', done);
-    if (txt) txt.textContent = done ? 'Lesson completed' : 'Reached the end?';
-    if (btn) { btn.textContent = done ? 'Mark as not done' : 'Mark as done'; btn.classList.toggle('srl-btn--primary', !done); }
+    document.querySelectorAll('#srShell [data-sr="toggle-done"]').forEach(function (btn) {
+      btn.textContent = done ? 'Mark as not done' : 'Mark as done';
+      btn.classList.toggle('srl-btn--primary', !done);
+    });
   }
 
   function _refreshSidebarStatus() {
@@ -1586,6 +1533,10 @@
       if (e.key === 'n' && idx >= 0 && idx < _siblingLessons.length - 1) _openLesson(_siblingLessons[idx + 1].id);
       else if (e.key === 'p' && idx > 0) _openLesson(_siblingLessons[idx - 1].id);
       else if (e.key === 't' && document.getElementById('srNavBtn')) _toggleNav();
+      else if (_book && tag !== 'INPUT' && !_panelsOpen()) {
+        if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && tag !== 'BUTTON')) { e.preventDefault(); _book.next(); }
+        else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); _book.prev(); }
+      }
     };
     document.addEventListener('keydown', _readerKeyHandler);
   }
@@ -1600,7 +1551,22 @@
     const shell = document.getElementById('srShell');
     _applyPrefsToReader(shell);
     _syncPrefsUI();
-    if (key === 'bg') _fixContrast(document.getElementById('srContent'));
+    if (key === 'bg') _recolour(); else _relayout();
+  }
+
+  let _layoutTimer = null;
+  function _relayout() {
+    clearTimeout(_layoutTimer);
+    _layoutTimer = setTimeout(function () { if (_book) _book.reflow(); }, 160);
+  }
+  /* text colours are checked against the paper, so a new paper colour needs a fresh start */
+  function _recolour() {
+    if (!_currentLesson || !_book) return;
+    const panel = document.getElementById('srPrefsPanel');
+    const open = panel && panel.classList.contains('is-open');
+    const mark = _book.info().first ? 'bookmark' : 'cover';
+    _renderReader(_currentLesson, _siblingLessons, { start: mark });
+    if (open) _togglePrefs();
   }
 
   function _syncPrefsUI() {
@@ -1633,6 +1599,7 @@
     _savePrefs();
     _applyPrefsToReader(document.getElementById('srShell'));
     _syncPrefsUI();
+    _recolour();
   }
 
 
@@ -1705,7 +1672,7 @@
   function _fixContrast(root) {
     if (!root) return;
     const shell = document.getElementById('srShell');
-    const pageEl = document.getElementById('srScrollReader') || shell;
+    const pageEl = root.closest('.bk-page') || shell;
     const pageBg = _parseColor(getComputedStyle(pageEl).backgroundColor) || [255, 255, 255, 1];
     if (pageBg[3] < 1) { pageBg[3] = 1; }
 
@@ -1760,73 +1727,10 @@
     return "'Lora','Source Serif 4',Georgia,serif";
   }
 
-  /* ── Scroll: progress, outline highlight, auto-hiding top bar ── */
-  function _bindScrollProgress(lesson) {
-    const reader = document.getElementById('srScrollReader');
-    const fill   = document.getElementById('srProgressFill');
-    const topbar = document.getElementById('srTopbar');
-    const toTop  = document.getElementById('srToTop');
-    if (!reader || !fill) return;
-
-    let saveTimer = null, lastY = 0, ticking = false;
-    const heads = _readerHeadings.map(function (h) { return { id: h.id, el: document.getElementById(h.id) }; }).filter(function (h) { return h.el; });
-
-    function update() {
-      ticking = false;
-      const y = reader.scrollTop;
-      const scrollable = reader.scrollHeight - reader.clientHeight;
-      const pct = scrollable <= 0 ? 100 : y / scrollable * 100;
-      fill.style.width = pct.toFixed(1) + '%';
-
-      /* hide the bar while reading downward (phones only; CSS gates this) */
-      if (topbar) {
-        const speaking = document.getElementById('srSpeechPill') && document.getElementById('srSpeechPill').getAttribute('data-tts-on') === 'true';
-        const hide = y > 120 && y > lastY + 6 && !_panelsOpen() && !speaking;
-        const show = y < lastY - 6 || y <= 120;
-        if (hide) topbar.classList.add('is-hidden');
-        else if (show) topbar.classList.remove('is-hidden');
-      }
-      lastY = y;
-
-      if (toTop) toTop.hidden = y < reader.clientHeight * 1.2;
-
-      /* outline: highlight the section being read */
-      if (heads.length) {
-        let cur = null;
-        const probe = reader.getBoundingClientRect().top + 90;
-        for (let i = 0; i < heads.length; i++) {
-          if (heads[i].el.getBoundingClientRect().top <= probe) cur = heads[i].id; else break;
-        }
-        document.querySelectorAll('#srSidebar .sr-outline__link').forEach(function (a) {
-          a.classList.toggle('is-current', a.getAttribute('data-sr-jump') === cur);
-        });
-      }
-
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(function () {
-        _saveLessonPos(lesson.id, y);
-        if (!_previewMode) {
-          _recordProgress(lesson.id, pct);
-          const lp = _lessonProg(lesson.id);
-          if (lp && lp.done) { _syncFinish(); _refreshSidebarStatus(); }
-        }
-      }, 400);
-    }
-
-    reader.addEventListener('scroll', function () {
-      if (!ticking) { ticking = true; requestAnimationFrame(update); }
-    }, { passive: true });
-
-    /* short lessons that fit on one screen count as read after a moment */
-    setTimeout(function () {
-      if (!document.getElementById('srScrollReader')) return;
-      if (reader.scrollHeight - reader.clientHeight <= 40 && !_previewMode) { _recordProgress(lesson.id, 100); _syncFinish(); }
-    }, 1500);
-  }
-
   function _backToBrowser() {
     _stopReaderSpeech();
     _unbindReaderKeys();
+    _destroyBook();
     _currentLesson  = null;
     _siblingLessons = [];
 
@@ -1854,6 +1758,7 @@
   function _showLibraryFromReader() {
     _stopReaderSpeech();
     _unbindReaderKeys();
+    _destroyBook();
     _currentLesson = null;
     _siblingLessons = [];
     _view = 'library';
@@ -1881,6 +1786,12 @@
           </p>
         </div>
 
+        <div class="cv-tabs" role="tablist">
+          <button type="button" role="tab" id="srTabLessons" aria-selected="true" onclick="StudyRoom._showTeacherPage('lessons')">Lessons</button>
+          <button type="button" role="tab" id="srTabCovers" aria-selected="false" onclick="StudyRoom._showTeacherPage('covers')">Book covers</button>
+        </div>
+        <div id="srCoversPage" hidden></div>
+        <div id="srLessonsPage">
         <div class="sr-form-card" style="margin-bottom:1.25rem;">
           <div class="sr-form-card__title">
             <span class="sr-form-card__dot" style="background:var(--warning);"></span>
@@ -2028,10 +1939,27 @@
             </div>
           </div>
 
+        </div>
         </div>`;
 
       _loadTeacherLessons();
     });
+  }
+
+  function _showTeacherPage(name) {
+    const covers = name === 'covers';
+    const a = document.getElementById('srCoversPage'), b = document.getElementById('srLessonsPage');
+    if (!a || !b || !window.VtxCovers) return;
+    a.hidden = !covers; b.hidden = covers;
+    document.getElementById('srTabCovers').setAttribute('aria-selected', String(covers));
+    document.getElementById('srTabLessons').setAttribute('aria-selected', String(!covers));
+    if (!covers) return;
+    const seen = {}, subjects = [];
+    CLASS_OPTIONS.forEach(function (c) {
+      _subjectsForClass(c).forEach(function (n) { if (!seen[_normSubject(n)]) { seen[_normSubject(n)] = 1; subjects.push(n); } });
+    });
+    subjects.sort(function (x, y) { return _normSubject(x) < _normSubject(y) ? -1 : 1; });
+    VtxCovers.teacherPage(a, { subjects: subjects, classes: CLASS_OPTIONS });
   }
 
   function _saveDefaultTermSetting() {
@@ -2367,7 +2295,7 @@
     };
     _studentLessonsCache = [fakeLesson];
     _previewMode = true;
-    _renderReader(fakeLesson, [fakeLesson]);
+    _renderReader(fakeLesson, [fakeLesson], { start: 'chapter' });
   }
 
 
@@ -2381,6 +2309,7 @@
     _onPrefChange,
     _resetPrefs,
     openTeacherTab,
+    _showTeacherPage,
     openForTeacher: openTeacherTab,
     _saveLesson,
     _toggleLede,
