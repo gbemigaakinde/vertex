@@ -177,3 +177,58 @@
 .bk-stage .bk-scroll, .bk-stage .bk-scroll * { touch-action: pan-y pinch-zoom; }
 .bk-stage .bk-zoom__paper, .bk-stage .bk-zoom__paper * { touch-action: auto; }
 @media (hover: hover) { .bk-stage .bk-page { cursor: grab; } .bk-stage .bk-page :is(a, button, label, input) { cursor: pointer; } }
+
+/* ═══ the binding ═══
+   A case-bound textbook: cloth boards a little larger than the leaves, a rounded
+   spine with its lettering, and the edges of the pages still to be read. */
+.bk-case { position: absolute; z-index: 0; visibility: hidden; pointer-events: none; --board: var(--bk-board, #24314a); transition: left .42s cubic-bezier(.3,.6,.2,1), width .42s cubic-bezier(.3,.6,.2,1); }
+.bk-case.is-bound { visibility: visible; }
+.bk-stage.is-setting .bk-case { visibility: hidden; }
+.bk-book { z-index: 1; }
+.bk-case > * { position: absolute; display: block; }
+.bk-board { inset: -7px -13px -7px -15px; background: var(--board); border-radius: 5px 7px 7px 5px; box-shadow: inset 0 1px 0 rgba(255,255,255,.22), inset -1px -2px 0 rgba(0,0,0,.28), 0 2px 3px rgba(0,0,0,.22), 0 12px 26px rgba(0,0,0,.24); }
+.bk-edge { top: 1px; bottom: -2px; background: repeating-linear-gradient(90deg, #f7f2e6 0 1px, #cfc6b2 1px 2px); box-shadow: inset 0 6px 5px -4px rgba(0,0,0,.18), inset 0 -6px 5px -4px rgba(0,0,0,.22); }
+.bk-edge--r { left: 100%; width: var(--left, 5px); border-radius: 0 2px 2px 0; }
+.bk-edge--l { right: 100%; width: var(--read, 3px); border-radius: 2px 0 0 2px; }
+
+/* spine, seen at the hinge side */
+.bk-spine { top: -1px; bottom: -1px; right: 100%; width: 16px; overflow: hidden; border-radius: 7px 0 0 7px; background: var(--board); display: flex !important; flex-direction: column; align-items: center; }
+.bk-spine::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(0,0,0,.45), rgba(0,0,0,.08) 22%, rgba(255,255,255,.2) 44%, rgba(255,255,255,.04) 66%, rgba(0,0,0,.18) 84%, rgba(0,0,0,.5)); }
+.bk-spine__band { flex: none; width: 100%; height: 8px; margin: 14px 0; border-top: 1.5px solid #d9c99a; border-bottom: 1.5px solid #d9c99a; position: relative; z-index: 1; }
+.bk-spine__title, .bk-spine__class { position: relative; z-index: 1; writing-mode: vertical-rl; white-space: nowrap; overflow: hidden; color: #f6f1e2; font: 700 10px/16px 'Lora', Georgia, serif; letter-spacing: .09em; }
+.bk-spine__title { flex: 1 1 0; min-height: 0; text-overflow: ellipsis; text-align: center; }
+.bk-spine__class { flex: none; font-size: 8.5px; }
+
+/* shut: the pages lie under the front board */
+.bk-case.is-closed .bk-board { inset: 0 -9px -6px -16px; border-radius: 7px 6px 6px 7px; }
+.bk-case.is-closed .bk-edge--l { display: none; }
+.bk-case.is-closed .bk-edge--r { top: 4px; bottom: -3px; width: 6px; }
+.bk-case.is-closed .bk-spine { top: 0; bottom: -6px; }
+
+/* open: the leaf pile hides the spine lettering */
+.bk-case:not(.is-closed) .bk-spine { right: calc(100% + var(--read, 3px)); width: calc(15px - var(--read, 3px)); border-radius: 5px 0 0 5px; top: -7px; bottom: -7px; }
+.bk-case:not(.is-closed) .bk-spine > * { display: none; }
+
+/* open on a wide screen: both boards, and the rounded back showing at the fold */
+.bk-case.is-spread:not(.is-closed) .bk-board { inset: -8px -16px; border-radius: 7px; }
+.bk-case.is-spread:not(.is-closed) .bk-spine { display: none !important; }
+.bk-hinge { display: none !important; }
+.bk-case.is-spread:not(.is-closed) .bk-hinge { display: block !important; left: calc(50% - 13px); width: 26px; top: -9.5px; bottom: -9.5px; border-radius: 8px; z-index: -1; background: linear-gradient(90deg, rgba(0,0,0,.45), rgba(255,255,255,.18) 30%, rgba(0,0,0,.4) 50%, rgba(255,255,255,.18) 70%, rgba(0,0,0,.45)), var(--board); }
+.bk-case.is-spread:not(.is-closed) .bk-board { z-index: -2; }
+
+/* pages sit inside the binding */
+.bk-stage .bk-page, .bk-stage .is-spread .bk-slot--left .bk-page, .bk-stage .is-spread .bk-slot--right .bk-page { box-shadow: none; }
+.bk-stage .bk-book:not(.is-spread) .bk-page:not(.bk-cover) { box-shadow: inset 16px 0 16px -13px rgba(0,0,0,.2); border-radius: 0 3px 3px 0; }
+.bk-stage .is-spread .bk-slot--left .bk-page:not(.bk-cover) { box-shadow: inset -26px 0 26px -24px rgba(0,0,0,.28); }
+.bk-stage .is-spread .bk-slot--right .bk-page:not(.bk-cover) { box-shadow: inset 26px 0 26px -24px rgba(0,0,0,.28); }
+.bk-stage .bk-page.bk-cover { width: var(--bk-w); height: var(--bk-h); align-self: auto; border-radius: 0 4px 4px 0; background: var(--bk-board, #24314a); }
+@media (prefers-reduced-motion: reduce) { .bk-case { transition: none; } }
+
+/* wider screens have room for a fuller spine */
+@media (min-width: 600px) and (min-height: 500px) {
+  .bk-case.is-closed .bk-board { left: -26px; }
+  .bk-case.is-closed .bk-spine { width: 26px; border-radius: 10px 0 0 10px; }
+  .bk-case.is-closed .bk-spine__title { font-size: 13px; line-height: 26px; }
+  .bk-case.is-closed .bk-spine__class { font-size: 11px; line-height: 26px; }
+  .bk-case.is-closed .bk-spine__band { height: 11px; margin: 20px 0; }
+}
