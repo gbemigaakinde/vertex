@@ -329,7 +329,7 @@
     stage.replaceChildren(book, lab);
 
     var pages = [], front = 0, view = 0, spread = false, pw = 0, ph = 0;
-    var chapterStart = 1, anim = null, drag = null, dead = false, ready = false;
+    var chapterStart = 1, dead = false, ready = false;
     var coverSrc = o.cover;
     var source = o.source;                               // pristine lesson blocks
 
@@ -467,17 +467,10 @@
       if (i == null || !pages[i]) { return null; }
       return pages[i];
     }
-    function copy(i) {
-      var n = pageNode(i);
-      if (!n) return el('div', 'bk-page bk-blank');
-      var c = n.cloneNode(true);
-      c.querySelectorAll('[name]').forEach(function (x) { x.removeAttribute('name'); });
-      c.querySelectorAll('.bk-wide, .sr-table-wrap').forEach(function (x) { x.scrollLeft = 0; });
-      return c;
-    }
     function shift(v) { return spread && v === 0 ? -pw / 2 : 0; }
 
     function show() {
+      book.classList.remove('is-turning');
       book.replaceChildren();
       var ids = pagesOfView(view);
       if (spread) {
@@ -532,91 +525,119 @@
       if (o.onChange) o.onChange(info(), keep);
     }
 
-    /* ── the turning leaf ── */
-    function makeLeaf(low) {                             // leaf between view `low` and `low + 1`
-      var a = pagesOfView(low), b = pagesOfView(low + 1);
-      book.replaceChildren();
-      var leaf = el('div', 'bk-leaf');
-      var frontFace = el('div', 'bk-face bk-face--front'), back = el('div', 'bk-face bk-face--back');
-      if (spread) {
-        book.appendChild(slot('bk-slot--left' + (low === 0 ? ' is-empty' : ''), low === 0 ? null : copy(a[0])));
-        book.appendChild(slot('bk-slot--right', copy(b[1])));
-        frontFace.appendChild(copy(a[1]));
-        back.appendChild(copy(b[0]));
-        leaf.classList.add('bk-leaf--right');
-      } else {
-        book.appendChild(slot('bk-slot--single', copy(b[0])));
-        frontFace.appendChild(copy(a[0]));
-        back.appendChild(el('div', 'bk-page bk-blank'));
-      }
-      var shade = el('div', 'bk-cast');
-      book.appendChild(shade);
-      leaf.appendChild(frontFace); leaf.appendChild(back);
-      book.appendChild(leaf);
-      return { low: low, leaf: leaf, shade: shade, t: 0 };
-    }
-    function pose(f, t) {
-      f.t = t;
-      f.leaf.style.transform = 'rotateY(' + (-180 * t) + 'deg)';
-      var s = Math.sin(t * Math.PI);
-      f.leaf.style.setProperty('--curl', s.toFixed(3));
-      f.shade.style.opacity = (s * .5).toFixed(3);
-      f.leaf.style.opacity = !spread && t > .82 ? String(Math.max(0, (1 - t) / .18)) : '1';
-      book.style.transform = 'translateX(' + (shift(f.low) + (shift(f.low + 1) - shift(f.low)) * t) + 'px)';
-    }
-    function run(f, to) {
-      var from = f.t, start = null, time = Math.max(160, 560 * Math.abs(to - from));
-      anim = f;
-      function step(now) {
-        if (dead || anim !== f) return;
-        if (start == null) start = now;
-        var k = Math.min(1, (now - start) / time);
-        var e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
-        pose(f, from + (to - from) * e);
-        if (k < 1) { requestAnimationFrame(step); return; }
-        finish(f, to);
-      }
-      requestAnimationFrame(step);
-      clearTimeout(f.timer);
-      f.timer = setTimeout(function () { if (anim === f) finish(f, to); }, time + 250);   // hidden tabs get no frames
-    }
-    function finish(f, to) {
-      clearTimeout(f.timer);
-      anim = null;
-      var next = to >= 1 ? f.low + 1 : f.low;
-      var moved = next !== view;
-      view = next;
-      show();
-      if (moved) changed();
-    }
+    /* ── turning ──
+       A resting page is ordinary HTML. While leaves move, js/studyroom-turn.js draws
+       painted copies of the same pages over it. */
+    var paper = window.VtxPaper && window.VtxPaper.painter();
+    var paintHost = el('div', 'bk-book bk-paint');
+    paintHost.setAttribute('aria-hidden', 'true');
+    stage.appendChild(paintHost);
+    var turner = window.VtxTurn && !reduced ? window.VtxTurn({
+      stage: stage,
+      count: viewCount,
+      spread: function () { return spread; },
+      slide: function (a, b) { return shift(b) - shift(a); },
+      face: face,
+      paint: paint,
+      onStart: function () { book.classList.add('is-turning'); },
+      onView: function (v) { view = v; changed(); },
+      onRest: function (v) { view = v; show(); changed(); soon(); }
+    }) : null;
+    function curls() { return !!turner && turner.ready() && !!paper; }
 
-    function settle() { if (anim) finish(anim, anim.to); }
+    /* where a page of a view lies on the stage */
+    function face(v, side) {
+      if (v < 0 || v >= viewCount() || (spread ? v === 0 && side === 'left' : side === 'left')) return null;
+      var ids = pagesOfView(v), i = spread ? ids[side === 'left' ? 0 : 1] : ids[0];
+      var w = pw, h = ph, x = (stage.clientWidth - (spread ? 2 * pw : pw)) / 2 + shift(v) + (spread && side === 'right' ? pw : 0);
+      var y = (stage.clientHeight - ph) / 2;
+      if (i === 0) {                                     // the cover keeps its own shape
+        w = Math.min(pw, ph * 12 / 17); h = Math.min(ph, pw * 17 / 12);
+        if (!spread) x += (pw - w) / 2;
+        y += (ph - h) / 2;
+      }
+      return { key: i == null ? -1 : i, x: x, y: y, w: w, h: h };
+    }
+    function copyFor(key) {
+      var node = key >= 0 && pages[key] ? pages[key].cloneNode(true) : el('div', 'bk-page bk-blank');
+      node.querySelectorAll('[name]').forEach(function (x) { x.removeAttribute('name'); });
+      var side = key >= 0 && pages[key] ? pages[key].dataset.side : 'right';
+      var slotNode = slot(spread ? 'bk-slot--' + side : 'bk-slot--single', node);
+      paintHost.classList.toggle('is-spread', spread);
+      paintHost.appendChild(slotNode);
+      return { node: node, side: side, remove: function () { slotNode.remove(); } };
+    }
+    function paintCopy(c, key) {
+      var k = Math.min(window.devicePixelRatio || 1, 2);
+      var art = paper.paint(c.node, k);
+      if (spread && key !== 0) {                         // the fold in the middle of an open book
+        var g = art.getContext('2d'), depth = 26 * k, at = c.side === 'left' ? art.width : 0, to = c.side === 'left' ? art.width - depth : depth;
+        var shade = g.createLinearGradient(at, 0, to, 0);
+        shade.addColorStop(0, 'rgba(0,0,0,.16)'); shade.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = shade; g.fillRect(Math.min(at, to), 0, depth, art.height);
+      }
+      return art;
+    }
+    function paint(key) {
+      var c = copyFor(key), art = paintCopy(c, key);
+      c.remove();
+      return art;
+    }
+    /* paint the neighbouring pages while nothing is happening, so a turn starts at once */
+    var prepTimer = null, prepRun = 0;
+    function soon() {
+      clearTimeout(prepTimer);
+      if (!curls()) return;
+      var run = ++prepRun;
+      prepTimer = setTimeout(function () {
+        var keys = [];
+        [view, view + 1, view - 1].forEach(function (v) {
+          if (v < 0 || v >= viewCount()) return;
+          pagesOfView(v).forEach(function (i) { if (i != null) keys.push(i); else if (spread && v > 0) keys.push(-1); });
+        });
+        turner.keepOnly(keys);
+        (function next() {
+          if (dead || run !== prepRun || !keys.length || turner.moving()) return;
+          var key = keys.shift();
+          if (turner.has(key)) { next(); return; }
+          var c = copyFor(key);
+          wait(paper.prepare(c.node), 1500).then(function () {
+            if (!dead && run === prepRun && !turner.moving()) turner.upload(key, paintCopy(c, key));
+            c.remove();
+            prepTimer = setTimeout(next, 30);
+          });
+        }());
+      }, 60);
+    }
+    function repaint() { if (turner && !turner.moving()) { turner.forget(); soon(); } }
+
+    function current() { return curls() && turner.moving() ? turner.view() : view; }
+    /* from the shut cover, a returning reader opens at the bookmark */
+    function destination(dir) {
+      if (current() !== 0 || dir < 0 || !o.anchor) return undefined;
+      var mark = viewOfAnchor(o.anchor);
+      o.anchor = null;
+      return mark > 1 ? mark : undefined;
+    }
 
     function go(dir) {
-      if (!ready || drag) return;
-      settle();
-      var target = view + dir;
+      if (!ready || (curls() && turner.holding())) return;
+      var target = current() + dir;
       if (target >= viewCount()) { if (o.onEdge) o.onEdge(1); return; }
       if (target < 0) { if (o.onEdge) o.onEdge(-1); return; }
-      /* from the cover, a returning reader opens at the bookmark */
-      if (view === 0 && dir > 0 && o.anchor) {
-        var mark = viewOfAnchor(o.anchor);
-        o.anchor = null;
-        if (mark > 1) { jump(mark); return; }
-      }
-      if (reduced) { view = target; show(); changed(); return; }
-      var f = makeLeaf(Math.min(view, target));
-      pose(f, dir > 0 ? 0 : 1);
-      f.to = dir > 0 ? 1 : 0;
-      run(f, f.to);
+      var mark = destination(dir);
+      if (curls()) { turner.turn(dir, mark); return; }
+      view = mark === undefined ? target : mark;
+      show(); changed();
     }
     function jump(v) {
       if (!ready) return;
-      anim = null;
       view = Math.max(0, Math.min(viewCount() - 1, v));
+      if (turner) turner.set(view);
       show();
       if (!reduced) { book.classList.remove('is-jump'); void book.offsetWidth; book.classList.add('is-jump'); }
       changed();
+      soon();
     }
 
     /* ── touch and mouse ── */
@@ -626,62 +647,94 @@
       }
       return false;
     }
+    var drag = null, swallow = false;
     function onDown(e) {
       if (!ready || drag || e.button > 0 || e.isPrimary === false) return;
       swallow = false;                                    // a swipe produces no click to use it up
-      /* swipes may start on a contents line or a button; a plain tap still clicks it */
-      if (e.target.closest('input, select, textarea') || scrollsSideways(e.target)) return;
-      if (e.pointerType === 'mouse' && e.target.closest('.bk-body')) return;   // leave text selectable
-      settle();
-      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now(), f: null, dir: 0 };
+      /* a swipe may start on text, a contents line or a button; a plain tap still clicks it */
+      if (e.target.closest('input, select, textarea, .bk-zoom') || scrollsSideways(e.target)) return;
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, grab: null, dir: 0, trail: [[e.timeStamp, e.clientX]] };
+    }
+    function pulled(x) {
+      var dx = x - drag.x;
+      /* one page: the previous leaf lies out of sight to the left, so bring it in at the spine at once */
+      var linear = drag.dir > 0 ? -dx / (pw * drag.reach) : spread ? 1 - dx / (pw * drag.reach) : .52 - .62 * dx / pw;
+      if (!drag.grip) return linear;
+      return Math.acos(Math.max(-1, Math.min(1, (x - drag.spine) / drag.grip))) / Math.PI;
     }
     function onMove(e) {
       if (!drag || e.pointerId !== drag.id) return;
+      if (e.pointerType === 'mouse' && e.buttons === 0) { onUp(e); return; }   // let go outside the window
       var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (!drag.f) {
-        if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) { drag = null; return; }
-        if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
-        var dir = dx < 0 ? 1 : -1, target = view + dir;
-        if (reduced || target < 0 || target >= viewCount() || (view === 0 && o.anchor)) { drag.dir = dir; return; }
-        drag.dir = dir;
-        drag.f = makeLeaf(Math.min(view, target));
-        anim = null;
+      drag.trail.push([e.timeStamp, e.clientX]);
+      if (drag.trail.length > 8) drag.trail.shift();
+      if (!drag.dir) {
+        if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx) * 1.4) { drag = null; return; }
+        if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy) * .7) return;
+        drag.dir = dx < 0 ? 1 : -1;
+        var target = current() + drag.dir;
         try { stage.setPointerCapture(e.pointerId); } catch (err) {}
+        if (!curls() || target < 0 || target >= viewCount()) return;
+        var r = stage.getBoundingClientRect();
+        drag.reach = spread ? 1.3 : .9;
+        if (spread) {                                     // the corner stays under the finger
+          drag.spine = r.left + r.width / 2 + (current() === 0 ? -pw / 2 : 0);
+          var from = drag.x - drag.spine;
+          if (from * drag.dir > pw * .3) drag.grip = Math.min(pw, Math.abs(from));
+        }
+        drag.grab = turner.grab(drag.dir, destination(drag.dir));
       }
-      var p = Math.min(1, Math.abs(dx) / (pw * 1.15));
-      if ((drag.dir > 0 && dx > 0) || (drag.dir < 0 && dx < 0)) p = 0;
-      pose(drag.f, drag.dir > 0 ? p : 1 - p);
+      if (drag.grab) { drag.grab.pull(pulled(e.clientX)); if (e.cancelable) e.preventDefault(); }
     }
     function onUp(e) {
       if (!drag || e.pointerId !== drag.id) return;
       var d = drag; drag = null;
-      var dx = e.clientX - d.x, cancelled = e.type === 'pointercancel';
-      var quick = performance.now() - d.at < 320 && Math.abs(dx) > 30;
-      if (d.f) {
-        var done = !cancelled && (quick || Math.abs(d.f.t - (d.dir > 0 ? 0 : 1)) > .28) && (d.dir > 0 ? dx < 0 : dx > 0);
-        d.f.to = done ? (d.dir > 0 ? 1 : 0) : (d.dir > 0 ? 0 : 1);
-        run(d.f, d.f.to);
-        swallow = true;
+      var cancelled = e.type === 'pointercancel', now = e.timeStamp;
+      /* speed of the last bit of the movement, unless the finger had already stopped */
+      var end = d.trail[d.trail.length - 1], ref = d.trail[0], speed = 0;
+      for (var i = d.trail.length - 1; i >= 0; i--) if (end[0] - d.trail[i][0] >= 40) { ref = d.trail[i]; break; }
+      if (now - end[0] < 100 && end[0] > ref[0]) speed = (end[1] - ref[1]) / (end[0] - ref[0]);   // px per ms
+      var flick = speed < -.3 ? 1 : speed > .3 ? -1 : 0;
+      if (d.dir) swallow = true;
+      if (d.grab) {
+        /* about a fifth of a page is enough to turn */
+        if (!flick) flick = (d.x - e.clientX) * d.dir > pw * (spread ? .18 : .22) ? d.dir : -d.dir;
+        d.grab.release(flick, cancelled);
         return;
       }
-      if (d.dir && !cancelled && Math.abs(dx) > 30) { swallow = true; go(d.dir); }
+      if (d.dir && !cancelled && Math.abs(e.clientX - d.x) > 30) go(d.dir);
     }
-    var swallow = false;
+    function onTouchMove(e) { if (drag && drag.dir && e.cancelable) e.preventDefault(); }
+    var wheelSum = 0, wheelAt = 0, wheelLock = 0;
+    function onWheel(e) {
+      if (!ready || e.ctrlKey || e.target.closest('.bk-zoom, .bk-scroll') || (Math.abs(e.deltaX) > Math.abs(e.deltaY) && scrollsSideways(e.target))) return;
+      e.preventDefault();
+      var now = performance.now(), d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * (e.deltaMode ? 30 : 1);
+      if (now - wheelAt > 200) { wheelSum = 0; wheelLock = 0; }          // a new gesture
+      wheelAt = now;
+      if (now < wheelLock) return;
+      wheelSum += d;
+      if (Math.abs(wheelSum) < 40) return;
+      go(wheelSum > 0 ? 1 : -1);
+      wheelSum = 0; wheelLock = now + 520;
+    }
     function onClick(e) {
-      if (swallow) { swallow = false; e.preventDefault(); return; }
-      if (!ready || anim) return;
+      if (swallow) { swallow = false; e.preventDefault(); e.stopPropagation(); return; }
+      if (!ready || e.target.closest('.bk-zoom')) return;
       var jumpTo = e.target.closest('[data-bk-page]');
       if (jumpTo) { e.preventDefault(); e.stopPropagation(); jump(viewOfPage(chapterStart + (+jumpTo.getAttribute('data-bk-page')) - 1)); return; }
       var quiz = e.target.closest('button[data-q]');
-      if (quiz) { answer(quiz); return; }
+      if (quiz) { answer(quiz); repaint(); return; }
       if (e.target.closest('a, button, input, label, summary')) return;
       var picture = e.target.closest('.bk-body svg, .bk-body img');
       if (picture && !picture.closest('.katex')) { zoom(picture); return; }
       if (e.target.closest('.bk-cover')) { go(1); return; }
-      var page = e.target.closest('.bk-page');
-      if (!page || String(window.getSelection && window.getSelection()).length) return;
-      var r = page.getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
-      if (x > .9) go(1); else if (x < .1) go(-1);
+      /* tap the outer part of the open book to turn */
+      var r = stage.getBoundingClientRect(), width = spread ? 2 * pw : pw;
+      var x = (e.clientX - r.left - (r.width - width) / 2) / width;
+      var edge = spread ? .2 : .27;
+      if (current() === 0) { if (x > .5 + edge) go(1); return; }
+      if (x > 1 - edge) go(1); else if (x < edge) go(-1);
     }
     function answer(btn) {
       var qId = btn.getAttribute('data-q'), correct = btn.getAttribute('data-ans'), msg = btn.getAttribute('data-msg');
@@ -723,18 +776,24 @@
     stage.addEventListener('pointermove', onMove);
     stage.addEventListener('pointerup', onUp);
     stage.addEventListener('pointercancel', onUp);
+    stage.addEventListener('touchmove', onTouchMove, { passive: false });
+    stage.addEventListener('wheel', onWheel, { passive: false });
     stage.addEventListener('click', onClick);
     stage.addEventListener('click', onToggle);
+    stage.addEventListener('change', repaint);
 
     /* ── resize and settings: lay the pages out again, keep the place ── */
     function reflow() {
       if (!ready || dead) return;
+      if (turner) turner.flush();
       var cover = view === 0, contents = !cover && info().contents, a = keep;
-      anim = null; drag = null;
+      drag = null;
       build();
       view = cover ? 0 : contents ? 1 : a ? viewOfAnchor(a) : viewOfPage(chapterStart);
+      if (turner) { turner.forget(); turner.set(view); }
       show();
       changed(true);
+      soon();
     }
     var lastW = 0, lastH = 0, timer = null;
     var observer = window.ResizeObserver ? new ResizeObserver(function () {
@@ -766,7 +825,9 @@
       else if (o.start === 'bookmark' && o.anchor) { view = viewOfAnchor(o.anchor); o.anchor = null; }
       else view = viewOfPage(chapterStart);
       stage.classList.remove('is-setting');
+      if (turner) turner.set(view);
       show();
+      soon();
       if (observer) observer.observe(stage);
       changed();
     });
@@ -787,12 +848,17 @@
         coverSrc = src;
         stage.querySelectorAll('.bk-cover img').forEach(function (i) { i.src = src; });
         if (pages[0]) pages[0].querySelector('img').src = src;
+        repaint();
       },
       info: info,
       reflow: reflow,
       destroy: function () {
-        dead = true; anim = null;
-        clearTimeout(timer);
+        dead = true;
+        clearTimeout(timer); clearTimeout(prepTimer);
+        if (turner) turner.destroy();
+        stage.removeEventListener('touchmove', onTouchMove);
+        stage.removeEventListener('wheel', onWheel);
+        stage.removeEventListener('change', repaint);
         if (observer) observer.disconnect();
         stage.removeEventListener('pointerdown', onDown);
         stage.removeEventListener('pointermove', onMove);

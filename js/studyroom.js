@@ -139,6 +139,8 @@
     close:  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
     up:     '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
     clock:  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    grid:   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>',
+    list:   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg>',
     book:   '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 016.5 3H20v16H6.5A2.5 2.5 0 004 21.5v-16z"/><path d="M4 21.5A2.5 2.5 0 016.5 19H20"/></svg>',
     retry:  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
   };
@@ -253,7 +255,7 @@
   let _studentClass   = '';
   let _cacheAt        = 0;
   let _cacheClass     = '';
-  let _libState       = { term: null, subject: '', query: '' };   // term null = not chosen yet
+  let _libState       = { term: null, subject: '', query: '', layout: 'grid' };   // term null = not chosen yet
   let _collapsed      = {};
   let _collapseInit   = false;
   let _libScroll      = 0;
@@ -266,11 +268,12 @@
       if (raw && typeof raw === 'object') {
         if (typeof raw.term === 'string') _libState.term = raw.term;
         if (typeof raw.subject === 'string') _libState.subject = raw.subject;
+        if (raw.layout === 'grid' || raw.layout === 'list') _libState.layout = raw.layout;
       }
     } catch (e) { /* ignore */ }
   }
   function _saveLibPrefs() {
-    _lsSet(_libPrefsKey(), JSON.stringify({ term: _libState.term, subject: _libState.subject }));
+    _lsSet(_libPrefsKey(), JSON.stringify({ term: _libState.term, subject: _libState.subject, layout: _libState.layout }));
   }
 
   function openForStudent(opts) {
@@ -284,7 +287,7 @@
     if (!_roomOpen) {
       _roomOpen = true;
       _pushNav('library');
-      _libState = { term: null, subject: '', query: '' };
+      _libState = { term: null, subject: '', query: '', layout: 'grid' };
       _loadLibPrefs();
       _collapseInit = false;
       _collapsed = {};
@@ -328,12 +331,20 @@
             </div>
             <div id="srlContinue"></div>
             <div class="srl-controls" id="srlControls">
+              <div class="srl-searchrow">
               <label class="srl-search">
                 <span class="srl-search__icon">${ICON.search}</span>
                 <input id="srlSearch" type="search" inputmode="search" enterkeyhint="search" autocomplete="off"
                        placeholder="Search lessons or topics" aria-label="Search lessons" value="${_esc(_libState.query)}">
                 <button type="button" class="srl-search__clear" data-act="clear-search" aria-label="Clear search" hidden>${ICON.close}</button>
               </label>
+              <div class="srl-layout" role="group" aria-label="How lessons are shown">
+                ${['grid', 'list'].map(function (v) {
+                  const label = v === 'grid' ? 'Grid view' : 'List view';
+                  return `<button type="button" data-layout="${v}" aria-label="${label}" title="${label}" aria-pressed="${_libState.layout === v}">${v === 'grid' ? ICON.grid : ICON.list}</button>`;
+                }).join('')}
+              </div>
+              </div>
               <div class="srl-seg" id="srlTerms" role="group" aria-label="Filter by term"></div>
               <div class="srl-chips" id="srlSubjects" role="group" aria-label="Filter by subject"></div>
             </div>
@@ -582,6 +593,54 @@
       </button>`;
   }
 
+  /* ── grid view: each lesson as the subject's textbook, its topic on the label ── */
+  const _coverPics = {};
+  function _coverInfo(l) { return { subject: l.subject || 'Lessons', cls: l.class || _studentClass, term: l.term || '' }; }
+  function _coverPic(info) {
+    if (!window.VtxCovers) return '';
+    const svg = VtxCovers.peek(info.subject) || '';
+    const k = [info.subject, info.cls, info.term, svg.length].join('|');
+    if (!_coverPics[k] || _coverPics[k].svg !== svg) _coverPics[k] = { svg: svg, src: VtxCovers.picture(info, svg) };
+    return _coverPics[k].src;
+  }
+  function _lessonCardHtml(l) {
+    const p = _lessonProg(l.id);
+    const done = !!(p && p.done);
+    const inProg = !done && p && p.p > 2;
+    const mins = _readMinutes(_wordCount(l));
+    const info = _coverInfo(l);
+    const status = done ? 'Completed' : inProg ? p.p + '% read' : mins + ' min';
+    return `
+      <button type="button" class="srl-card" data-lesson="${_esc(l.id)}" aria-label="${_esc(l.title)}, ${_esc(info.subject)}, ${status}">
+        <span class="srl-card__book">
+          <img class="srl-card__cover" alt="" draggable="false" data-cover="${_esc(l.id)}" src="${_esc(_coverPic(info))}">
+          <span class="srl-card__label"><span>${_esc(l.title)}</span></span>
+          ${done ? `<span class="srl-card__done">${ICON.check}</span>` : ''}
+        </span>
+        <span class="srl-card__meta">${done ? 'Completed' : inProg ? p.p + '% read' : ICON.clock + mins + ' min'}</span>
+        ${inProg ? `<span class="srl-bar srl-bar--thin"><i style="width:${p.p}%"></i></span>` : ''}
+      </button>`;
+  }
+  /* a teacher's own cover design arrives from the database after the cards are drawn */
+  function _loadCardCovers(list) {
+    if (!window.VtxCovers) return;
+    const seen = {};
+    list.forEach(function (l) {
+      const subject = _coverInfo(l).subject;
+      if (seen[subject]) return;
+      seen[subject] = true;
+      VtxCovers.load(subject).then(function () {
+        list.forEach(function (x) {
+          const info = _coverInfo(x);
+          if (info.subject !== subject) return;
+          const img = document.querySelector('img[data-cover="' + x.id + '"]');
+          const src = _coverPic(info);
+          if (img && img.getAttribute('src') !== src) img.src = src;
+        });
+      });
+    });
+  }
+
   function _renderResults() {
     const el = document.getElementById('srlResults');
     if (!el) return;
@@ -646,6 +705,7 @@
     }
 
     const showTermHeads = !_libState.term;
+    const asGrid = _libState.layout === 'grid';
     const html = order.map(function (k) {
       const g = subjects[k];
       const isOpen = q ? true : !_collapsed[k];
@@ -654,7 +714,8 @@
       const body = termKeys.map(function (t) {
         const ls = g.terms[t].sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
         const head = (showTermHeads && termKeys.length > 0 && t) ? `<div class="srl-termhead">${_esc(t)}</div>` : '';
-        return head + ls.map(function (l, i) { return _lessonRowHtml(l, i); }).join('');
+        return head + (asGrid ? `<div class="srl-shelf">${ls.map(_lessonCardHtml).join('')}</div>`
+          : ls.map(function (l, i) { return _lessonRowHtml(l, i); }).join(''));
       }).join('');
       return `
         <section class="srl-subject${isOpen ? '' : ' is-collapsed'}" data-key="${_esc(k)}">
@@ -669,12 +730,20 @@
     }).join('');
 
     el.innerHTML = (q ? `<p class="srl-resultcount">${list.length} result${list.length !== 1 ? 's' : ''}</p>` : '') +
-                   `<div class="srl-grid">${html}</div>`;
+                   `<div class="srl-grid${asGrid ? ' srl-grid--shelves' : ''}">${html}</div>`;
+    if (asGrid) _loadCardCovers(list);
   }
 
   function _onLibraryClick(e) {
-    const t = e.target.closest('[data-lesson],[data-act],[data-term],[data-subject],[data-toggle]');
+    const t = e.target.closest('[data-lesson],[data-act],[data-term],[data-subject],[data-toggle],[data-layout]');
     if (!t) return;
+    if (t.hasAttribute('data-layout')) {
+      _libState.layout = t.getAttribute('data-layout');
+      _saveLibPrefs();
+      document.querySelectorAll('.srl-layout button').forEach(function (b) { b.setAttribute('aria-pressed', String(b === t)); });
+      _renderResults();
+      return;
+    }
     if (t.hasAttribute('data-lesson')) {
       const sc = document.getElementById('srlScroll');
       _libScroll = sc ? sc.scrollTop : 0;
@@ -741,7 +810,7 @@
       return;
     }
     if (lesson) {
-      const row = document.querySelector('.srl-lesson[data-lesson="' + lessonId + '"]');
+      const row = document.querySelector('#srlResults [data-lesson="' + lessonId + '"]');
       if (row) { row.classList.add('is-loading'); row.setAttribute('aria-busy', 'true'); }
       window.fbDb.collection('lessons').doc(lessonId).get()
         .then(function (snap) {

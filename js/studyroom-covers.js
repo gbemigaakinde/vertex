@@ -173,7 +173,15 @@
     }
     return out;
   }
-  function dataUrl(svg) { return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); }
+  /* The picture needs a real width and height, or it cannot be copied onto a turning page. */
+  function dataUrl(svg) {
+    var sized = svg.replace(/<svg\b[^>]*>/i, function (tag) {
+      var box = /\sviewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(tag);
+      if (!box) return tag;
+      return tag.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/gi, '').replace(/^<svg/i, '<svg width="' + box[1] + '" height="' + box[2] + '"');
+    });
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sized);
+  }
   function picture(info, custom) { return dataUrl(fill(custom || builtIn(info.subject), info)); }
 
   /* Returns { ok, svg } or { ok:false, reason } */
