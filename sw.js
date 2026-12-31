@@ -4,7 +4,7 @@
 
 'use strict';
 
-const CACHE_VERSION = 'v1.34.0';
+const CACHE_VERSION = 'v1.35.0';
 const STATIC_CACHE  = `static-${CACHE_VERSION}`;
 const CDN_CACHE     = `cdn-${CACHE_VERSION}`;
 
@@ -43,6 +43,7 @@ const CORE_ASSETS = [
   '/js/config.js', '/js/state.js', '/js/svg-diagram.js', '/js/question-loader.js',
   '/js/ui.js', '/js/vendor/simplewebauthn-browser.min.js', '/js/remember-login.js', '/js/passkeys.js', '/js/auth.js', '/js/chat.js', '/js/receipts.js', '/js/dm.js', '/js/groupchat.js', '/js/tasks.js',
   '/js/studyroom-md.js', '/js/studyroom.js', '/js/studyroom-covers.js', '/js/studyroom-book.js',
+  '/js/studyroom-turn.js',
   '/js/threedclass.js', '/js/threedclass-periodic.js', '/js/threedclass-biology.js',
   '/js/threedclass-physics.js',
   '/js/liveclass/art.js', '/js/liveclass/lesson-photosynthesis.js', '/js/liveclass/lesson-matter.js',
