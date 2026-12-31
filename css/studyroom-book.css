@@ -9,12 +9,12 @@
 .sr-book.sr-bg--dark  { --bk-desk: #0b0b0d; }
 .sr-book.sr-bg--night { --bk-desk: #000; }
 
-.bk-stage { position: relative; flex: 1 1 0; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; perspective: 2400px; touch-action: pan-y pinch-zoom; --bk-w: 340px; --bk-h: 520px; }
+.bk-stage { position: relative; flex: 1 1 0; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; --bk-w: 340px; --bk-h: 520px; }
 .bk-stage.is-setting::after { content: "Laying out the pages…"; position: absolute; inset: 0; display: grid; place-items: center; font: 500 .9rem var(--font); color: var(--text-3); }
 .bk-stage.is-setting .bk-book { visibility: hidden; }
 .bk-lab { position: absolute; left: -99999px; top: 0; visibility: hidden; }
 
-.bk-book { position: relative; display: flex; transform-style: preserve-3d; }
+.bk-book { position: relative; display: flex; }
 .bk-book.is-jump { animation: bk-jump .24s ease-out; }
 @keyframes bk-jump { from { opacity: .25; } to { opacity: 1; } }
 .bk-slot { position: relative; width: var(--bk-w); height: var(--bk-h); flex: none; }
@@ -111,14 +111,11 @@
 .is-spread .bk-page.bk-cover { align-self: flex-start; }
 .bk-cover img { width: 100%; height: 100%; object-fit: cover; display: block; -webkit-user-drag: none; user-select: none; }
 
-/* turning leaf */
-.bk-leaf { position: absolute; top: 0; left: 0; width: var(--bk-w); height: var(--bk-h); transform-origin: left center; transform-style: preserve-3d; z-index: 3; pointer-events: none; }
-.bk-leaf--right { left: var(--bk-w); }
-.bk-face { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
-.bk-face--back { transform: rotateY(180deg); }
-.bk-face::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(0,0,0,.02), rgba(0,0,0,.22) 55%, rgba(255,255,255,.12) 80%, rgba(0,0,0,.1)); opacity: var(--curl, 0); }
-.bk-cast { position: absolute; top: 0; bottom: 0; left: 0; right: 0; z-index: 2; pointer-events: none; opacity: 0; background: linear-gradient(90deg, rgba(0,0,0,.05), rgba(0,0,0,.3)); }
-.is-spread .bk-cast { left: var(--bk-w); }
+/* turning leaves (drawn by js/studyroom-turn.js) */
+.bk-gl { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3; pointer-events: none; visibility: hidden; }
+.bk-gl.is-on { visibility: visible; }
+.bk-book.is-turning { visibility: hidden; }
+.bk-book.bk-paint { position: absolute; left: -99999px; top: 0; opacity: 0; pointer-events: none; transform: none; }
 
 /* diagram viewer */
 .bk-zoom { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 12px; background: rgba(10,12,18,.88); touch-action: pinch-zoom; }
@@ -173,6 +170,10 @@
 .cv-tile small { font-size: .6875rem; color: var(--text-tertiary); }
 @media (min-width: 860px) { .cv-page { grid-template-columns: minmax(0, 1fr) 340px; } }
 
-/* Swipes on a page belong to the book (turning), except over content that scrolls sideways. */
-.bk-book, .bk-book * { touch-action: pan-y pinch-zoom; }
-.bk-book .bk-wide, .bk-book .bk-wide * { touch-action: pan-x pan-y pinch-zoom; }
+/* Every drag on the desk or a page is a page turn, except over content that scrolls sideways. */
+.bk-stage { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: default; }
+.bk-stage, .bk-stage * { touch-action: pinch-zoom; -webkit-tap-highlight-color: transparent; }
+.bk-stage .bk-wide, .bk-stage .bk-wide * { touch-action: pan-x pan-y pinch-zoom; }
+.bk-stage .bk-scroll, .bk-stage .bk-scroll * { touch-action: pan-y pinch-zoom; }
+.bk-stage .bk-zoom__paper, .bk-stage .bk-zoom__paper * { touch-action: auto; }
+@media (hover: hover) { .bk-stage .bk-page { cursor: grab; } .bk-stage .bk-page :is(a, button, label, input) { cursor: pointer; } }

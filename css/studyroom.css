@@ -671,3 +671,27 @@ html #app.sr-active > div { max-width: 100% !important; padding: 0; }
 .sr-bg--dark .sr-content svg, .sr-bg--night .sr-content svg,
 .sr-bg--dark .sr-content img, .sr-bg--night .sr-content img { background: #fff; padding: .5rem; border-radius: var(--r-md); box-sizing: border-box; }
 .sr-bg--dark .sr-content .katex svg, .sr-bg--night .sr-content .katex svg { background: none; padding: 0; }
+
+/* ── Study Materials: grid and list views ── */
+.srl-searchrow { display: flex; gap: .5rem; align-items: stretch; }
+.srl-searchrow .srl-search { flex: 1; min-width: 0; }
+.srl-layout { flex: none; display: flex; gap: 2px; padding: 3px; background: var(--bg-muted); border-radius: var(--r-lg); }
+.srl-layout button { width: 42px; min-height: 42px; display: grid; place-items: center; padding: 0; border: 0; border-radius: calc(var(--r-lg) - 3px); background: transparent; color: var(--text-3); cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.srl-layout button[aria-pressed="true"] { background: var(--bg-base); color: var(--accent-text); box-shadow: var(--shadow-xs), 0 0 0 1px var(--border); }
+
+/* in grid view a subject is a full-width shelf */
+.srl-grid.srl-grid--shelves { grid-template-columns: minmax(0, 1fr); }
+.srl-shelf { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem .875rem; padding: .875rem; }
+@media (min-width: 560px) { .srl-shelf { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 1.25rem 1rem; padding: 1rem; } }
+.srl-card { display: flex; flex-direction: column; gap: .4rem; min-width: 0; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font-family: var(--font); color: var(--text-1); -webkit-tap-highlight-color: transparent; }
+.srl-card__book { position: relative; display: block; width: 100%; aspect-ratio: 12 / 17; overflow: hidden; border-radius: 2px 6px 6px 2px; background: var(--bg-muted); box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 6px 14px rgba(0,0,0,.18); container-type: inline-size; transition: transform var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease); }
+.srl-card__cover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; user-select: none; -webkit-user-drag: none; }
+@media (hover: hover) { .srl-card:hover .srl-card__book { transform: translateY(-3px); box-shadow: 0 2px 4px rgba(0,0,0,.2), 0 12px 22px rgba(0,0,0,.22); } }
+.srl-card:active .srl-card__book { transform: scale(.98); }
+/* the topic, on a printed label like the one on a school book */
+.srl-card__label { position: absolute; left: 9%; right: 6%; bottom: 18.5%; display: block; padding: .35rem .5rem; background: #fdfcf8; color: #14213d; border-radius: 3px; box-shadow: 0 2px 8px rgba(0,0,0,.28); }
+.srl-card__label span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; font: 700 .8125rem/1.3 'Lora', Georgia, serif; font-size: clamp(.75rem, 7.6cqw, .9375rem); overflow-wrap: anywhere; }
+.srl-card__done { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: var(--success); color: #fff; box-shadow: 0 0 0 2px #fff; }
+.srl-card__meta { display: flex; align-items: center; gap: .25rem; font-size: var(--text-sm); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.srl-card .srl-bar--thin { margin: -.15rem 0 0; }
+.srl-card.is-loading .srl-card__book { opacity: .6; }
