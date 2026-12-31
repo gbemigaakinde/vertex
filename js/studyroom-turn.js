@@ -283,7 +283,7 @@
         '  if (mode == 2) {',                                       /* soft shadow on the desk */
         '    vec2 d = abs(at.xy - box.xy) - box.zw;',
         '    float far = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);',
-        '    float a = .20 * (1.0 - smoothstep(-6.0, 22.0, far));',
+        '    float a = .10 * (1.0 - smoothstep(-6.0, 22.0, far));',
         '    gl_FragColor = vec4(0.0, 0.0, 0.0, a); return;',
         '  }',
         '  vec3 N = normalize(n);',

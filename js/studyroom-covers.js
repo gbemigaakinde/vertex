@@ -106,7 +106,7 @@
         return line(x, 590, x, 590 - h, '#9ed15a', 10) + '<path d="M' + x + ' ' + (590 - h * .45) + 'q-70 -5 -80 -60q60 -5 80 60ZM' + x + ' ' + (590 - h * .7) + 'q70 -5 80 -60q-60 -5 -80 60Z" fill="#7dbb3f"/>' + atom(x, 590 - h, 22, '#f4b63f') +
           '<path d="M' + x + ' 590q-10 40 -40 60M' + x + ' 590q8 45 0 80M' + x + ' 590q15 35 42 55" stroke="#e8d3ae" stroke-width="5" fill="none"/>';
       }).join('');
-      return '<rect x="0" y="590" width="600" height="110" fill="#6b4a2b"/>' + plants + '<circle cx="505" cy="370" r="40" fill="#ffcf4a"/>';
+      return '<rect x="0" y="590" width="600" height="600" fill="#6b4a2b"/>' + plants + '<circle cx="505" cy="370" r="40" fill="#ffcf4a"/>';
     }],
     general: ['#24304f', function () {
       return '<circle cx="220" cy="470" r="125" fill="#f4b63f"/><rect x="250" y="450" width="210" height="210" fill="#59c7b5" opacity=".92"/><path d="M400 340L520 545H280Z" fill="#ef6f55" opacity=".92"/>' +
@@ -137,22 +137,32 @@
     return lines;
   }
 
-  function builtIn(subject) {
+  /* `shape` is the size of the book on screen; the design is laid out to fill it exactly. */
+  function builtIn(subject, shape) {
     var art = artFor(subject), lines = titleLines(subject);
+    var ratio = shape ? shape.h / shape.w : 850 / 600;
+    /* portrait books keep 600 units across; a short, wide screen keeps 600 units down */
+    var wide = ratio < 1.17;
+    var vw = wide ? Math.round(600 / ratio) : 600, vh = wide ? 600 : Math.round(600 * ratio);
+    var artAt = wide ? 'translate(' + (vw - 465) + ' -50) scale(.72)'
+      : vh >= 850 ? 'translate(0 ' + Math.round((vh - 850) * .6) + ')'
+      : 'translate(' + (300 - 300 * (vh - 340) / 510).toFixed(1) + ' ' + (200 - 200 * (vh - 340) / 510).toFixed(1) + ') scale(' + ((vh - 340) / 510).toFixed(3) + ')';
     var longest = Math.max.apply(null, lines.map(function (l) { return l.length; }));
     var size = Math.min(92, Math.floor(490 / (longest * .58)), lines.length > 2 ? 62 : 92);
     var title = lines.map(function (l, i) {
       return '<text x="70" y="' + (138 + i * size * 1.08).toFixed(0) + '" font-family="Georgia,\'Times New Roman\',serif" font-weight="700" font-size="' + size + '" fill="#ffffff">' + esc(l) + '</text>';
     }).join('');
-    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 850">' +
-      '<rect width="600" height="850" fill="' + art[0] + '"/>' +
-      art[1]() +
+    var band = vh - 142;
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + vw + ' ' + vh + '">' +
+      '<rect width="' + vw + '" height="' + vh + '" fill="' + art[0] + '"/>' +
+      '<g transform="' + artAt + '">' + art[1]() + '</g>' +
       title +
-      '<rect y="708" width="600" height="142" fill="#fbf9f3"/>' +
-      '<text x="70" y="786" font-family="Georgia,serif" font-weight="700" font-size="54" fill="' + art[0] + '">{{CLASS}}</text>' +
+      '<rect y="' + band + '" width="' + vw + '" height="142" fill="#fbf9f3"/>' +
+      '<g transform="translate(0 ' + (band - 708) + ')"><text x="70" y="786" font-family="Georgia,serif" font-weight="700" font-size="54" fill="' + art[0] + '">{{CLASS}}</text>' +
       '<text x="70" y="822" font-family="Georgia,serif" font-style="italic" font-size="23" fill="#5b6070">{{TERM}}</text>' +
-      '<g font-family="Georgia,serif" text-anchor="end" fill="' + art[0] + '"><text x="558" y="778" font-weight="700" font-size="25">Vertex</text><text x="558" y="808" font-size="21">Tutorial Centre</text></g>' +
-      '<rect x="26" width="7" height="850" fill="#000" opacity=".22"/><rect x="33" width="3" height="850" fill="#fff" opacity=".18"/>' +
+      '<g transform="translate(' + (vw - 600) + ' 0)" font-family="Georgia,serif" text-anchor="end" fill="' + art[0] + '"><text x="558" y="778" font-weight="700" font-size="25">Vertex</text><text x="558" y="808" font-size="21">Tutorial Centre</text></g>' +
+      '</g>' +
+      '<rect x="22" width="7" height="' + vh + '" fill="#000" opacity=".22"/><rect x="29" width="3" height="' + vh + '" fill="#fff" opacity=".18"/>' +
       '</svg>';
   }
 
@@ -167,22 +177,38 @@
     if (!hasClass && cls) {                              // the design forgot the class: stamp it on
       var doc = new DOMParser().parseFromString(out, 'image/svg+xml');
       var box = (doc.documentElement.getAttribute('viewBox') || '0 0 600 850').split(/[\s,]+/).map(Number);
-      var u = box[2] / 600, x = box[0] + box[2] - 36 * u, y = box[1] + box[3] - 36 * u, wd = (cls.length * 26 + 44) * u;
+      var u = box[2] / 600, x = box[0] + box[2] - 70 * u, y = box[1] + box[3] - 40 * u, wd = (cls.length * 26 + 44) * u;
       out = out.replace(/<\/svg>\s*$/i, '<g><rect x="' + (x - wd) + '" y="' + (y - 62 * u) + '" width="' + wd + '" height="' + 62 * u + '" rx="' + 6 * u + '" fill="#fbf9f3"/>' +
         '<text x="' + (x - wd / 2) + '" y="' + (y - 18 * u) + '" text-anchor="middle" font-family="Georgia,serif" font-weight="700" font-size="' + 40 * u + '" fill="#14213d">' + esc(cls) + '</text></g></svg>');
     }
     return out;
   }
-  /* The picture needs a real width and height, or it cannot be copied onto a turning page. */
-  function dataUrl(svg) {
+  /* The picture needs a real width and height, or it cannot be copied onto a turning page.
+     A teacher's design is made to fill the book: a small difference in shape is trimmed
+     away; for a bigger one the design's background colour carries on to the edges. */
+  function dataUrl(svg, shape) {
+    var back = /<rect\b[^>]*?\sfill\s*=\s*["'](#[0-9a-f]{3,8}|[a-z]+|rgb\([^"']*\))["']/i.exec(svg);
     var sized = svg.replace(/<svg\b[^>]*>/i, function (tag) {
-      var box = /\sviewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(tag);
+      var box = /\sviewBox\s*=\s*["']\s*([-\d.]+)[\s,]+([-\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)\s*["']/i.exec(tag);
       if (!box) return tag;
-      return tag.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/gi, '').replace(/^<svg/i, '<svg width="' + box[1] + '" height="' + box[2] + '"');
+      var x = +box[1], y = +box[2], w = +box[3], h = +box[4], extra = '', fit = '';
+      if (shape) {
+        var want = shape.h / shape.w, off = want / (h / w) - 1;
+        tag = tag.replace(/\spreserveAspectRatio\s*=\s*("[^"]*"|'[^']*')/gi, '');
+        if (Math.abs(off) <= .14) { fit = ' preserveAspectRatio="xMidYMid slice"'; h = w * want; }
+        else {
+          if (off > 0) { y -= (w * want - h) / 2; h = w * want; }
+          else { x -= (h / want - w) / 2; w = h / want; }
+          tag = tag.replace(box[0], ' viewBox="' + [x, y, w, h].join(' ') + '"');
+          if (back) extra = '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" fill="' + back[1] + '"/>';
+        }
+      }
+      return tag.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/gi, '')
+        .replace(/^<svg/i, '<svg width="' + Math.round(w) + '" height="' + Math.round(h) + '"' + fit) + extra;
     });
     return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sized);
   }
-  function picture(info, custom) { return dataUrl(fill(custom || builtIn(info.subject), info)); }
+  function picture(info, custom, shape) { return dataUrl(fill(custom || builtIn(info.subject, shape), info), shape); }
 
   /* Returns { ok, svg } or { ok:false, reason } */
   function check(code) {
@@ -234,6 +260,7 @@
     return 'Design a secondary school textbook front cover for ' + (subject || '[subject]') + ' as ONE self-contained SVG.\n' +
       'Rules:\n' +
       '- Start with <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 850"> and fill the whole area.\n' +
+      '- Screens differ, so up to 50 units may be trimmed from any edge: keep all words at least 60 units inside.\n' +
       '- Write the subject name large and clear near the top.\n' +
       '- Write {{CLASS}} exactly like that where the class name should appear, and {{TERM}} where the term should appear.\n' +
       '- Include "Vertex Tutorial Centre" near the bottom.\n' +

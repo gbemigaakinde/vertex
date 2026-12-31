@@ -934,7 +934,8 @@
       start: start,
       anchor: anchor,
       pageWidth: function () { return _prefs.pageWidth; },
-      cover: window.VtxCovers ? VtxCovers.picture(info, VtxCovers.peek(info.subject)) : '',
+      cover: function (w, h) { return window.VtxCovers ? VtxCovers.picture(info, VtxCovers.peek(info.subject), { w: w, h: h }) : ''; },
+      spine: { subject: info.subject, cls: String(info.cls || '').replace(/^(JSS|SSS)(\d)$/, '$1 $2') },
       coverAlt: info.subject + ' textbook, ' + info.cls,
       bookTitle: [info.subject, String(info.cls || '').replace(/^(JSS|SSS)(\d)$/, '$1 $2')].filter(Boolean).join(', '),
       number: idx >= 0 ? num(lesson, idx) : '',
@@ -973,7 +974,7 @@
     _book = book;
 
     if (window.VtxCovers) {
-      VtxCovers.load(info.subject).then(function (svg) { if (_book === book) book.setCover(VtxCovers.picture(info, svg)); });
+      VtxCovers.load(info.subject).then(function () { if (_book === book) book.setCover(); });
     }
     if (anchor && start === 'cover') _showSnack('Your bookmark is saved', 'Open it', function () { book.next(); });
   }

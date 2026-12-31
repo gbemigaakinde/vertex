@@ -330,22 +330,54 @@
 
     var pages = [], front = 0, view = 0, spread = false, pw = 0, ph = 0;
     var chapterStart = 1, dead = false, ready = false;
-    var coverSrc = o.cover;
+    /* the hard cover round the pages: boards, spine and the edges of the leaves */
+    var binding = el('div', 'bk-case');
+    binding.setAttribute('aria-hidden', 'true');
+    binding.innerHTML = '<i class="bk-board"></i><i class="bk-edge bk-edge--l"></i><i class="bk-edge bk-edge--r"></i>' +
+      '<div class="bk-spine"><i class="bk-spine__band"></i><span class="bk-spine__title"></span><span class="bk-spine__class"></span><i class="bk-spine__band"></i></div><i class="bk-hinge"></i>';
+    binding.querySelector('.bk-spine__title').textContent = o.spine ? o.spine.subject : '';
+    binding.querySelector('.bk-spine__class').textContent = o.spine ? o.spine.cls : '';
+    stage.insertBefore(binding, book);
+
+    function bind(v) {
+      var closed = v === 0, block = spread ? 2 * pw : pw, last = Math.max(1, viewCount() - 1);
+      binding.style.left = ((stage.clientWidth - block) / 2 + shift(v) + (spread && closed ? pw : 0)) + 'px';
+      binding.style.top = ((stage.clientHeight - ph) / 2) + 'px';
+      binding.style.width = (closed ? pw : block) + 'px';
+      binding.style.height = ph + 'px';
+      /* the two piles of leaves trade thickness as the reader goes through */
+      binding.style.setProperty('--read', (2 + Math.round(5 * v / last)) + 'px');
+      binding.style.setProperty('--left', (2 + Math.round(5 * (1 - v / last))) + 'px');
+      binding.classList.toggle('is-closed', closed);
+      binding.classList.toggle('is-spread', spread);
+      binding.classList.add('is-bound');
+    }
+    /* the boards take the colour of the cover, whoever designed it */
+    function dye(img) {
+      try {
+        var c = document.createElement('canvas'); c.width = 40; c.height = 60;
+        var g = c.getContext('2d'); g.drawImage(img, 0, 0, 40, 60);
+        var d = g.getImageData(5, 3, 1, 1).data;
+        if (d[3] < 200) return;
+        var mix = d[0] + d[1] + d[2] > 600 ? .72 : 1;    // a pale cover still needs a visible board
+        stage.style.setProperty('--bk-board', 'rgb(' + [0, 1, 2].map(function (i) { return Math.round(d[i] * mix); }).join(',') + ')');
+      } catch (e) {}
+    }
     var source = o.source;                               // pristine lesson blocks
 
     function sizeUp() {
       var w = stage.clientWidth, h = stage.clientHeight;
       spread = w >= 860 && h >= 500 && w > h * 1.15;
       var pref = o.pageWidth();
-      var gap = w < 600 ? 6 : 20;
+      var side = w < 600 ? 19 : 34, gap = w < 600 ? 11 : 20;      // room for the spine and boards
       ph = Math.max(200, h - gap * 2);
       if (spread) {
-        pw = Math.floor(Math.min((w - 48) / 2, ph * .76, { 540: 470, 680: 560, 820: 660 }[pref] || 560));
+        pw = Math.floor(Math.min(w / 2 - side, ph * .76, { 540: 470, 680: 560, 820: 660 }[pref] || 560));
         ph = Math.floor(Math.min(ph, pw * 1.55));
       } else {
-        pw = Math.floor(Math.min(w - gap * 2, { 540: 540, 680: 620, 820: 720 }[pref] || 620));
+        pw = Math.floor(Math.min(w - side * 2, { 540: 540, 680: 620, 820: 720 }[pref] || 620));
         if (w >= 600) ph = Math.floor(Math.min(ph, pw * 1.6));
-        if (w >= 600 && h < 500) ph = Math.max(200, h - 16);
+        if (w >= 600 && h < 500) ph = Math.max(200, h - 20);
         ph = Math.floor(ph);
       }
       stage.style.setProperty('--bk-w', pw + 'px');
@@ -363,7 +395,8 @@
       var img = el('img');
       img.alt = o.coverAlt;
       img.draggable = false;
-      img.src = coverSrc;
+      img.onload = function () { dye(img); };
+      img.src = o.cover(pw, ph);
       p.appendChild(img);
       return p;
     }
@@ -481,6 +514,7 @@
         book.appendChild(slot('bk-slot--single', pageNode(ids[0])));
       }
       book.style.transform = 'translateX(' + shift(view) + 'px)';
+      bind(view);
     }
 
     function info() {
@@ -540,7 +574,7 @@
       face: face,
       paint: paint,
       onStart: function () { book.classList.add('is-turning'); },
-      onView: function (v) { view = v; changed(); },
+      onView: function (v) { view = v; bind(v); changed(); },
       onRest: function (v) { view = v; show(); changed(); soon(); }
     }) : null;
     function curls() { return !!turner && turner.ready() && !!paper; }
@@ -551,11 +585,6 @@
       var ids = pagesOfView(v), i = spread ? ids[side === 'left' ? 0 : 1] : ids[0];
       var w = pw, h = ph, x = (stage.clientWidth - (spread ? 2 * pw : pw)) / 2 + shift(v) + (spread && side === 'right' ? pw : 0);
       var y = (stage.clientHeight - ph) / 2;
-      if (i === 0) {                                     // the cover keeps its own shape
-        w = Math.min(pw, ph * 12 / 17); h = Math.min(ph, pw * 17 / 12);
-        if (!spread) x += (pw - w) / 2;
-        y += (ph - h) / 2;
-      }
       return { key: i == null ? -1 : i, x: x, y: y, w: w, h: h };
     }
     function copyFor(key) {
@@ -570,10 +599,11 @@
     function paintCopy(c, key) {
       var k = Math.min(window.devicePixelRatio || 1, 2);
       var art = paper.paint(c.node, k);
-      if (spread && key !== 0) {                         // the fold in the middle of an open book
-        var g = art.getContext('2d'), depth = 26 * k, at = c.side === 'left' ? art.width : 0, to = c.side === 'left' ? art.width - depth : depth;
+      if (key !== 0) {                                   // where the page curves into the binding
+        var left = spread && c.side === 'left';
+        var g = art.getContext('2d'), depth = (spread ? 26 : 16) * k, at = left ? art.width : 0, to = left ? art.width - depth : depth;
         var shade = g.createLinearGradient(at, 0, to, 0);
-        shade.addColorStop(0, 'rgba(0,0,0,.16)'); shade.addColorStop(1, 'rgba(0,0,0,0)');
+        shade.addColorStop(0, spread ? 'rgba(0,0,0,.16)' : 'rgba(0,0,0,.12)'); shade.addColorStop(1, 'rgba(0,0,0,0)');
         g.fillStyle = shade; g.fillRect(Math.min(at, to), 0, depth, art.height);
       }
       return art;
@@ -844,11 +874,11 @@
           if (pages[i].querySelector('[id="' + id + '"]')) { jump(viewOfPage(i)); return; }
         }
       },
-      setCover: function (src) {
-        coverSrc = src;
-        stage.querySelectorAll('.bk-cover img').forEach(function (i) { i.src = src; });
-        if (pages[0]) pages[0].querySelector('img').src = src;
-        repaint();
+      setCover: function () {
+        /* the teacher's design has arrived */
+        var img = pages[0] && pages[0].querySelector('img');
+        var src = o.cover(pw, ph);
+        if (img && img.getAttribute('src') !== src) { img.src = src; repaint(); }
       },
       info: info,
       reflow: reflow,
