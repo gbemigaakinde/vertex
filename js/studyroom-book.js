@@ -339,7 +339,9 @@
     binding.querySelector('.bk-spine__class').textContent = o.spine ? o.spine.cls : '';
     stage.insertBefore(binding, book);
 
+    var swinging = false;                                // the front cover is in the air
     function bind(v) {
+      swinging = false;
       var closed = v === 0, block = spread ? 2 * pw : pw, last = Math.max(1, viewCount() - 1);
       binding.style.left = ((stage.clientWidth - block) / 2 + shift(v) + (spread && closed ? pw : 0)) + 'px';
       binding.style.top = ((stage.clientHeight - ph) / 2) + 'px';
@@ -351,6 +353,21 @@
       binding.classList.toggle('is-closed', closed);
       binding.classList.toggle('is-spread', spread);
       binding.classList.add('is-bound');
+      if (binding.classList.contains('is-moving')) {
+        void binding.offsetWidth;                          // settle where it is before easing again
+        binding.classList.remove('is-moving');
+        binding.style.removeProperty('--swing');
+      }
+    }
+    /* the binding moves with the cover, frame by frame, so the two never come apart */
+    function swing(from, dest, p) {
+      if (from !== 0) return;
+      swinging = true;
+      var block = spread ? 2 * pw : pw, shut = (stage.clientWidth - block) / 2 + (spread ? pw / 2 : 0);
+      binding.classList.add('is-bound', 'is-moving', 'is-closed');
+      binding.style.width = pw + 'px';
+      binding.style.left = (shut + (spread ? p * pw / 2 : 0)) + 'px';
+      binding.style.setProperty('--swing', Math.max(0, 1 - p * 1.6).toFixed(3));
     }
     /* the boards take the colour of the cover, whoever designed it */
     function dye(img) {
@@ -574,7 +591,12 @@
       face: face,
       paint: paint,
       onStart: function () { book.classList.add('is-turning'); },
-      onView: function (v) { view = v; bind(v); changed(); },
+      onFrame: swing,
+      board: function () {
+        var m = /(\d+),\s*(\d+),\s*(\d+)/.exec(stage.style.getPropertyValue('--bk-board'));
+        return m ? [m[1] / 255, m[2] / 255, m[3] / 255] : [.14, .19, .29];
+      },
+      onView: function (v) { view = v; if (!swinging) bind(v); changed(); },
       onRest: function (v) { view = v; show(); changed(); soon(); }
     }) : null;
     function curls() { return !!turner && turner.ready() && !!paper; }
@@ -687,8 +709,7 @@
     }
     function pulled(x) {
       var dx = x - drag.x;
-      /* one page: the previous leaf lies out of sight to the left, so bring it in at the spine at once */
-      var linear = drag.dir > 0 ? -dx / (pw * drag.reach) : spread ? 1 - dx / (pw * drag.reach) : .52 - .62 * dx / pw;
+      var linear = drag.dir > 0 ? -dx / (pw * drag.reach) : 1 - dx / (pw * drag.reach);
       if (!drag.grip) return linear;
       return Math.acos(Math.max(-1, Math.min(1, (x - drag.spine) / drag.grip))) / Math.PI;
     }

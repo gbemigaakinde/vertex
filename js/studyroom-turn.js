@@ -277,7 +277,7 @@
       gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, [
         'precision mediump float;',
         'uniform sampler2D front, back; uniform int mode; uniform float blank;',
-        'uniform vec4 box; uniform vec2 thrown; uniform float spine, width;',
+        'uniform vec4 box, cloth; uniform vec2 thrown, edge; uniform float spine, width;',
         'varying vec2 v; varying vec3 n, at;',
         'void main() {',
         '  if (mode == 2) {',                                       /* soft shadow on the desk */
@@ -293,6 +293,7 @@
         '    N = -N;',
         '    if (blank > 0.5) c = mix(texture2D(front, vec2(.04, .02)).rgb, c, .09) * .97;',
         '    else c = texture2D(back, vec2(1.0 - v.x, v.y)).rgb;',
+        '    if (cloth.a > 0.5 && (v.x > 1.0 - edge.x || v.y < edge.y || v.y > 1.0 - edge.y)) c = cloth.rgb;',   /* inside the front board */
         '  }',
         '  vec3 L = normalize(vec3(-.35, -.45, .82));',
         '  float light = clamp(1.0 + (dot(N, L) - L.z) * .55, .58, 1.08);',
@@ -306,7 +307,7 @@
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
       gl.useProgram(prog);
       ['p', 'q', 'uv'].forEach(function (a) { loc[a] = gl.getAttribLocation(prog, a); gl.enableVertexAttribArray(loc[a]); });
-      ['view', 'centre', 'eye', 'front', 'back', 'mode', 'blank', 'box', 'thrown', 'spine', 'width'].forEach(function (u) { loc[u] = gl.getUniformLocation(prog, u); });
+      ['view', 'centre', 'eye', 'front', 'back', 'mode', 'blank', 'box', 'cloth', 'edge', 'thrown', 'spine', 'width'].forEach(function (u) { loc[u] = gl.getUniformLocation(prog, u); });
       gl.uniform1i(loc.front, 0); gl.uniform1i(loc.back, 1);
       vbo = gl.createBuffer(); ibo = gl.createBuffer();
       gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -365,7 +366,10 @@
 
     /* the shape of a leaf in the air */
     function geometry(leaf) {
-      var COLS = 36, ROWS = 10, theta = leaf.p * Math.PI;
+      /* With two pages a leaf swings right over the fold. With one page on screen there is
+         nothing left of the spine, so it swings up into the binding and stays hinged there. */
+      var reach = opt.spread() ? Math.PI : Math.PI / 2;
+      var COLS = 36, ROWS = 10, theta = leaf.p * reach;
       var a = opt.face(leaf.from, 'right'), b = opt.face(leaf.dest, opt.spread() ? 'right' : 'left') || opt.face(leaf.dest, 'right');
       if (!a) return null;
       /* a cover that lies centred when shut slides to the spine as it opens */
@@ -377,7 +381,7 @@
         for (var i = 0; i <= COLS; i++) {
           row.push([x0 + x * a.w, a.y + v * a.h, z * a.w * .72 + 1 + leaf.lift]);
           var um = (i + .5) / COLS;
-          var ang = Math.max(0, Math.min(Math.PI, theta - lag * um * um * 1.7 + lag * .34));
+          var ang = Math.max(0, Math.min(reach, theta - lag * um * um * 1.7 + lag * .34));
           var eased = theta + (ang - theta) * ease(Math.min(leaf.p, 1 - leaf.p) * 9);
           x += Math.cos(eased) / COLS; z += Math.sin(eased) / COLS;
         }
@@ -404,7 +408,10 @@
       var first = leaves[0], top = leaves[leaves.length - 1];
       var right = opt.face(top.dest, 'right'), left = spread ? opt.face(first.from, 'left') : null;
       var f0 = flying[0].m;
-      gl.uniform1f(loc.eye, Math.max(1600, f0.face.w * 5, f0.face.h * 3));
+      /* seen from straight in front of the hinge, so the hinge never drifts off the spine */
+      gl.uniform1f(loc.eye, Math.max(2400, f0.face.w * 9, f0.face.h * 8));
+      gl.uniform2f(loc.centre, f0.spine, stage.clientHeight / 2);
+      if (opt.onFrame) opt.onFrame(leaves[0].from, leaves[0].dest, leaves[0].p);
 
       /* shadows the leaves throw onto the pages beneath */
       var sr = -1, sl = -1, kr = 0, kl = 0;
@@ -440,6 +447,9 @@
         var other = spread ? opt.face(f.leaf.dest, 'left') : null;
         bind(front, other ? texture(other.key) : front);
         gl.uniform1f(loc.blank, other ? 0 : 1);
+        var board = f.leaf.from === 0 && spread && opt.board ? opt.board() : null;
+        gl.uniform4f(loc.cloth, board ? board[0] : 0, board ? board[1] : 0, board ? board[2] : 0, board ? 1 : 0);
+        gl.uniform2f(loc.edge, 14 / f.m.face.w, 8 / f.m.face.h);
         mesh(f.m.COLS, f.m.ROWS, function (i, j) { return f.m.pts[j][i]; });
       });
     }
