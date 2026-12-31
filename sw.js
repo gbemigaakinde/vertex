@@ -4,7 +4,7 @@
 
 'use strict';
 
-const CACHE_VERSION = 'v1.33.0';
+const CACHE_VERSION = 'v1.34.0';
 const STATIC_CACHE  = `static-${CACHE_VERSION}`;
 const CDN_CACHE     = `cdn-${CACHE_VERSION}`;
 
@@ -35,14 +35,14 @@ const CDN_ORIGINS = [
 /* ─────────────────────────────────────────────────────────── */
 const CORE_ASSETS = [
   '/', '/index.html', '/offline.html', '/manifest.json',
-  '/css/main.css', '/css/tailwind.css', '/css/voice-ui.css', '/css/studyroom.css', '/css/echogrid.css', '/css/chess.css', '/css/liveclass.css',
+  '/css/main.css', '/css/tailwind.css', '/css/voice-ui.css', '/css/studyroom.css', '/css/studyroom-book.css', '/css/echogrid.css', '/css/chess.css', '/css/liveclass.css',
   '/news-ticker.css', '/news-ticker.js',
   '/js/book-loader.js',
   '/fonts/loader/serif-400.woff', '/fonts/loader/serif-700.woff', '/fonts/loader/serif-italic.woff',
   '/fonts/loader/sans-400.woff', '/fonts/loader/sans-700.woff',
   '/js/config.js', '/js/state.js', '/js/svg-diagram.js', '/js/question-loader.js',
   '/js/ui.js', '/js/vendor/simplewebauthn-browser.min.js', '/js/remember-login.js', '/js/passkeys.js', '/js/auth.js', '/js/chat.js', '/js/receipts.js', '/js/dm.js', '/js/groupchat.js', '/js/tasks.js',
-  '/js/studyroom-md.js', '/js/studyroom.js',
+  '/js/studyroom-md.js', '/js/studyroom.js', '/js/studyroom-covers.js', '/js/studyroom-book.js',
   '/js/threedclass.js', '/js/threedclass-periodic.js', '/js/threedclass-biology.js',
   '/js/threedclass-physics.js',
   '/js/liveclass/art.js', '/js/liveclass/lesson-photosynthesis.js', '/js/liveclass/lesson-matter.js',
