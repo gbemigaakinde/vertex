@@ -232,3 +232,10 @@
   .bk-case.is-closed .bk-spine__class { font-size: 11px; line-height: 26px; }
   .bk-case.is-closed .bk-spine__band { height: 11px; margin: 20px 0; }
 }
+
+/* while the cover is swinging, the binding is driven frame by frame (--swing runs 1 → 0) */
+.bk-case.is-moving { transition: none; }
+.bk-case.is-moving .bk-spine > * { opacity: var(--swing, 1); }
+.bk-case.is-moving.is-spread .bk-spine { transform: scaleX(var(--swing, 1)); transform-origin: right center; }
+.bk-case.is-moving.is-spread .bk-board { left: calc(-16px * var(--swing, 1)); }
+@media (min-width: 600px) and (min-height: 500px) { .bk-case.is-moving.is-spread .bk-board { left: calc(-26px * var(--swing, 1)); } }
